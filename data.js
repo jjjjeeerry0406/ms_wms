@@ -34,7 +34,7 @@ const SAMPLE_DEPTS = ['機構部', '電控部', '測試部', '生產部'];
 // coded 為 true 代表每個實物都有產品編號：places[].codes 是在庫的編號，借用的 codes 是被借走的編號，數量等於編號數
 // 借用：pending 為 true 代表待交付，數量先保留，管理員確認後才算借出
 // 借用：from 是從哪個位置拿走；ret 為 null 代表還沒歸還
-// 照片可以是上傳後的 data URL，或是 { kind, label } 示意圖
+// 照片可以是 'img:編號'（上傳的照片，內容存在 IndexedDB）、data URL，或是 { kind, label } 示意圖
 function sampleData() {
   const pic = (kind, label) => ({ kind, label });
   const parts = [
