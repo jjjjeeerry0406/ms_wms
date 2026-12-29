@@ -892,9 +892,9 @@ function deliverAllForm(loanId) {
 
 // 歸還入庫：b 是這次實際歸還的內容。沒還完的留在原本那筆，已還的另存一筆
 function settle(loan, b) {
-  const p = part(loan.partId), codes = b.codes || [], acc = b.acc || [], left = loan.qty - b.qty;
+  const p = part(loan.partId), codes = b.codes || [], acc = b.acc || [], left = loan.qty - b.qty, place = samePlace(p, b.place);
   const accLeft = (loan.acc || []).map(a => ({ name: a.name, qty: a.qty - (acc.find(x => x.name === a.name)?.qty || 0) })).filter(a => a.qty > 0);
-  const ret = { receiver: b.receiver, place: b.place, date: b.date, photos: [...(b.photos || [])] };
+  const ret = { receiver: b.receiver, place, date: b.date, photos: [...(b.photos || [])] };
   delete loan.back;
   if (left || accLeft.length) {
     loan.qty = left;
@@ -902,7 +902,7 @@ function settle(loan, b) {
     db.loans.push({ ...loan, id: nextId(db.loans, 'L-'), qty: b.qty, codes, acc, ret });
     loan.acc = accLeft;
   } else loan.ret = ret;
-  putBack(p, b.place, b.qty, [...ret.photos], codes);
+  putBack(p, place, b.qty, [...ret.photos], codes);
   moveAcc(p, acc, 1);
 }
 const HANDOVER = '<p class="demo"><strong>還沒完成歸還。</strong>請把零件交給倉儲管理員，管理員確認後數量才會更新，在那之前仍算借出中。</p>';
