@@ -199,7 +199,8 @@ const accLine = l => accText(l.acc) ? `<br>配件：${esc(accText(l.acc))}` : ''
 const accOut = (id, name) => openLoans(id).reduce((n, l) => n + (l.acc?.find(a => a.name === name)?.qty || 0), 0);
 const amount = l => l.qty ? `${l.qty} 個` : '只剩配件'; // 零件先還、配件還沒還
 // 同一個借出者在同一天借出的，算同一張單
-const plain = v => String(v || '').normalize('NFKC').toLowerCase().replace(/\s/g, '');
+const clean = v => v.replace(/[\u200b\u200e\u200f\u2060\ufeff]/g, '').trim(); // 從聊天軟體或網頁複製的文字會夾帶看不見的字元
+const plain = v => clean(String(v || '')).normalize('NFKC').toLowerCase().replace(/\s/g, '');
 const plainUnit = v => plain(v).replace(/(.)(部門|部|課|組|處|室|科|中心)$/, '$1'); // 「研發」和「研發部」當作同一個單位
 const slipKey = l => [plain(l.borrower), plainUnit(l.borrowerUnit), l.start].join('|');
 const kinds = list => new Set(list.map(l => l.partId)).size; // 一張單有幾項零件；同一項分位置或分批歸還會有多筆
@@ -215,7 +216,8 @@ const nextId = (list, prefix) => prefix + String(Math.max(0, ...list.map(x => +x
 const NONE = '不歸屬'; // 只用在畫面上；資料存空字串，所以不會出現在分類清單，也搜尋不到
 const uniq = key => [...new Set(live().map(p => p[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-Hant'));
 const OTHER = '__other'; // 下拉選單的「其他」
-const sameText = (a, b) => a.toUpperCase() === b.toUpperCase();
+const upper = v => v.normalize('NFKC').toUpperCase(); // 全形與半形、大小寫視為相同
+const sameText = (a, b) => upper(a) === upper(b);
 const projectName = code => db.projects.find(x => x.code === code)?.name || '';
 const projectExists = code => db.projects.some(x => x.code === code);
 const projectText = code => `${code} ${projectName(code)}`.trim();
@@ -383,9 +385,9 @@ function projectForm(code) {
     ${x ? '<p class="demo">修改編號時，歸屬這個專案的零件會一起更新。</p>' : ''}${buttons(x ? '儲存' : '新增專案')}</form>`);
   formSubmit = d => {
     if (x && !projectExists(code)) return wrong(`${STALE}。`);
-    const next = d.code.toUpperCase();
+    const next = upper(d.code);
     if (next === NONE) return wrong(`「${NONE}」是保留字，不能當作專案編號。`, 'f-code');
-    if (db.projects.some(y => y.code.toUpperCase() === next && y.code !== code)) return wrong(`專案編號 ${next} 已經存在。`, 'f-code');
+    if (db.projects.some(y => upper(y.code) === next && y.code !== code)) return wrong(`專案編號 ${next} 已經存在。`, 'f-code');
     change(x ? '已儲存專案' : `已新增專案 ${next}`, () => {
       const now = db.projects.find(y => y.code === code);
       if (!now) return db.projects.push({ code: next, name: d.name });
@@ -554,7 +556,7 @@ const field = (name, label, value = '', attrs = '', cls = '') =>
 const SHORT = 'maxlength="20"'; // 姓名與單位
 const lenderFields = l => field('lender', '交付者', l?.lender, SHORT, 'half') + field('lenderUnit', '交付者所屬單位', l?.lenderUnit, SHORT, 'half');
 // 最長借一年
-const yearAfter = d => +d.slice(0, 4) + 1 + d.slice(4);
+const yearAfter = d => String(+d.slice(0, 4) + 1).padStart(4, '0') + (d.slice(4) === '-02-29' ? '-02-28' : d.slice(4));
 const dueError = (due, start, min = start) => due < min ? (min === start ? '預計歸還日期不能早於借出日期。' : '預計歸還日期不能早於今天。') : due > yearAfter(start) ? '預計歸還日期最多只能到借出後一年。' : '';
 const withUnit = (name, unit) => name + (unit ? `（${unit}）` : ''); // 舊紀錄沒有單位
 // 下拉選單；選「其他」時才出現必填的空白欄位
@@ -581,7 +583,7 @@ const buttons = text => `<p class="err" id="err" role="alert"></p><div class="ac
 const codeBox = (codes, on, n = 0, at = 0) => `<div class="codes">${codes.map((c, i) => `<label><input type="checkbox" name="code" id="f-code-${n + i}" data-at="${at}" value="${esc(c)}" ${on?.includes(c) ? 'checked' : ''}>${esc(c)}</label>`).join('')}</div>`;
 const codePick = (title, codes, on) => `<div><strong>${title}</strong> <small>已選 <span id="code-n">${on ? on.length : 0}</span> 個</small><div id="code-list">${codeBox(codes, on)}</div></div>`;
 const pickedCodes = () => [...$('dlg-body').querySelectorAll('[name=code]:checked')].map(x => x.value);
-const splitCodes = text => text.split(/[\n,，、;；]+/).map(x => x.trim()).filter(Boolean);
+const splitCodes = text => text.split(/[\n\t,，、;；]+/).map(clean).filter(Boolean);
 const summary = p => `<div class="sum"><div><strong>${esc(p.name)}</strong><br><small>${esc(owner(p))}</small></div></div>`;
 const wrong = (text, id) => {
   $('err').textContent = text;
@@ -669,7 +671,7 @@ function partForm(id) {
     if (latest) for (const key of ['project', 'dept']) if (d[key] === hadOwner[key]) d[key] = latest[key] || NONE;
     if (d.project !== NONE && d.project !== OTHER && !projectExists(d.project)) return wrong('這個專案已在其他視窗改名或刪除，請關閉後重新選擇。', 'f-project');
     if (d.dept !== NONE && d.dept !== OTHER && !db.depts.includes(d.dept)) return wrong('這個部門已在其他視窗改名或刪除，請關閉後重新選擇。', 'f-dept');
-    const project = d.project === NONE ? '' : d.project === OTHER ? d['project-new'].toUpperCase() : d.project;
+    const project = d.project === NONE ? '' : d.project === OTHER ? upper(d['project-new']) : d.project;
     const same = d.project === OTHER && db.projects.find(x => sameText(x.code, project));
     if (same) return wrong(`專案「${projectText(same.code)}」已經存在，請直接從選單選擇。`, 'f-project-new');
     // 輸入的部門若已在清單裡，就沿用原本那一筆
@@ -681,7 +683,7 @@ function partForm(id) {
     if (p && formCoded !== hadCoded && busy.length) return wrong('有零件借出中或待交付，不能更改是否使用產品編號。');
     const list = [];
     for (const [i, x] of formPlaces.entries()) {
-      const { old, text, out: _, ...rest } = x, place = x.place.trim(), typed = formCoded ? splitCodes(text) : [];
+      const { old, text, out: _, ...rest } = x, place = clean(x.place), typed = formCoded ? splitCodes(text) : [];
       const cur = old && spot(now, old.place);
       if (old && !cur) return wrong(`「${old.place}」已在其他視窗改名或移除，請關閉後重新編輯。`, 'f-place-' + i);
       const codes = !cur || !hadCoded ? typed : !formCoded ? [] : [...typed.filter(c => !old.codes.includes(c) || cur.codes.includes(c)), ...cur.codes.filter(c => !old.codes.includes(c) && !typed.includes(c))];
@@ -695,10 +697,10 @@ function partForm(id) {
       if (cur && (cur.qty !== x.qty || busy.some(l => l.from === x.place))) return wrong(`填表期間「${x.place}」有借出或歸還，不能移除，請關閉後重新編輯。`);
     }
     if (p) list.push(...now.places.filter(x => !hadPlaces.some(y => y?.place === x.place))); // 填表期間新增的位置
-    const seen = new Set(busy.flatMap(l => l.codes || []).map(c => c.toUpperCase()));
-    const others = new Map(live().filter(x => x.id !== id).flatMap(x => [...codesOf(x), ...openLoans(x.id).flatMap(l => l.codes || [])].map(c => [c.toUpperCase(), x.name])));
+    const seen = new Set(busy.flatMap(l => l.codes || []).map(upper));
+    const others = new Map(live().filter(x => x.id !== id).flatMap(x => [...codesOf(x), ...openLoans(x.id).flatMap(l => l.codes || [])].map(c => [upper(c), x.name])));
     for (const [i, x] of list.entries()) for (const c of x.codes || []) {
-      const key = c.toUpperCase();
+      const key = upper(c);
       if (seen.has(key)) return wrong(`產品編號「${c}」重複了，或已在借出中、待交付。`, 'f-codes-' + i);
       if (others.has(key) && !hadPlaces.some(y => y?.codes.includes(c))) return wrong(`產品編號「${c}」已經用在「${others.get(key)}」，請確認編號。`, 'f-codes-' + i);
       seen.add(key);
@@ -714,7 +716,7 @@ function partForm(id) {
       if (a.old && !cur) return wrong(`配件「${a.old.name}」已在其他視窗改名或移除，請關閉後重新編輯。`, 'f-acc-name-' + i);
       const qty = +a.qty + (cur ? cur.qty - a.old.qty : 0);
       if (qty < 0) return wrong(`填表期間配件「${a.name}」有人借走，目前剩 ${cur.qty} 個，請重新確認數量。`, 'f-acc-qty-' + i);
-      acc.push({ name: a.name.trim(), qty });
+      acc.push({ name: clean(a.name), qty });
     }
     const lost = hadAcc.find(a => a && !formAcc.some(b => b.old === a) && accOut(id, a.name));
     if (lost) return wrong(`填表期間有人借了配件「${lost.name}」，不能移除，請關閉後重新編輯。`);
@@ -737,7 +739,7 @@ function partForm(id) {
       for (const l of openLoans(id)) {
         l.from = renamed(l.from);
         if (l.back) l.back.place = renamed(l.back.place);
-        for (const a of [...(l.acc || []), ...(l.back?.acc || [])]) a.name = formAcc.find(x => x.old?.name === a.name)?.name.trim() || a.name;
+        for (const a of [...(l.acc || []), ...(l.back?.acc || [])]) a.name = clean(formAcc.find(x => x.old?.name === a.name)?.name || '') || a.name;
       }
     });
     closePanel();
@@ -1189,8 +1191,8 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('submit', e => {
   e.preventDefault();
-  const d = Object.fromEntries([...new FormData(e.target)].map(([k, v]) => [k, typeof v === 'string' ? v.trim() : v]));
-  const blank = [...e.target.querySelectorAll('input[required]:enabled, select[required]')].find(i => !i.value.trim());
+  const d = Object.fromEntries([...new FormData(e.target)].map(([k, v]) => [k, typeof v === 'string' && e.target.elements[k]?.tagName !== 'SELECT' ? clean(v) : v]));
+  const blank = [...e.target.querySelectorAll('input[required]:enabled, select[required]')].find(i => !clean(i.value));
   if (blank) return wrong('請填寫所有欄位。', blank.id);
   if (formPlaces.some(x => reading.get(x)) && e.target.querySelector('.photos')) return wrong('照片還在處理，請等照片出現後再送出。');
   sync();
@@ -1218,6 +1220,8 @@ $('zoom').addEventListener('keydown', e => {
   if (e.key === 'ArrowLeft') showPhoto(-1);
   if (e.key === 'ArrowRight') showPhoto(1);
 });
+// 游標停在數量欄位時捲動頁面，不要讓瀏覽器跟著改數量
+document.addEventListener('wheel', e => { if (e.target.type === 'number' && e.target === document.activeElement) e.target.blur(); }, { passive: true });
 // 同一台電腦開兩個分頁（管理員與借用者）時同步資料
 addEventListener('storage', e => { if (e.key === KEY) sync(); });
 // Esc：填過的表單先詢問。在 keydown 攔截，連按兩次才不會被瀏覽器直接關掉
