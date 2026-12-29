@@ -201,6 +201,8 @@ const amount = l => l.qty ? `${l.qty} 個` : '只剩配件'; // 零件先還、�
 // 同一個借出者在同一天借出的，算同一張單
 const clean = v => v.replace(/[\u200b\u200e\u200f\u2060\ufeff]/g, '').trim(); // 從聊天軟體或網頁複製的文字會夾帶看不見的字元
 const plain = v => clean(String(v || '')).normalize('NFKC').toLowerCase().replace(/\s/g, '');
+// 「A區01架」和「A 區 01 架」是同一個位置，沿用零件上原本的寫法
+const samePlace = (p, v) => (spot(p, v) || p.places.find(x => plain(x.place) === plain(v)))?.place || v;
 const plainUnit = v => plain(v).replace(/(.)(部門|部|課|組|處|室|科|中心)$/, '$1'); // 「研發」和「研發部」當作同一個單位
 const slipKey = l => [plain(l.borrower), plainUnit(l.borrowerUnit), l.start].join('|');
 const kinds = list => new Set(list.map(l => l.partId)).size; // 一張單有幾項零件；同一項分位置或分批歸還會有多筆
@@ -278,9 +280,10 @@ function renderFind() {
   const picked = [ui.project ? projectText(ui.project) : pq && `專案符合「${pq}」`, ui.dept].filter(Boolean);
   $('group-title').textContent = picked.join('・') || '全部零件';
   const list = found.filter(p => inProject(p) && inDept(p));
-  $('cards').innerHTML = list.map(p => `<button class="card" data-act="${admin ? 'detail' : 'borrow'}" data-id="${p.id}" ${admin || free(p) ? '' : 'disabled'}>
-    <img src="${esc(src(p.places[0].photos[0] || { kind: 'box', label: '無照片' }))}" alt="所在位置照片">
-    <div><strong>${esc(p.name)}</strong><span>${esc(p.places[0].place)}${p.places.length > 1 ? ` 等 ${p.places.length} 處` : ''}</span><small>${esc(owner(p))}</small>${accText(p.acc) ? '<small class="tag">有配件可選</small>' : ''}
+  // 卡片顯示還有庫存的位置，才不會走到已經空的架子
+  $('cards').innerHTML = list.map(p => [p, free(p) ? p.places.filter(x => x.qty) : p.places]).map(([p, at]) => `<button class="card" data-act="${admin ? 'detail' : 'borrow'}" data-id="${p.id}" ${admin || free(p) ? '' : 'disabled'}>
+    <img src="${esc(src(at[0].photos[0] || { kind: 'box', label: '無照片' }))}" alt="所在位置照片">
+    <div><strong>${esc(p.name)}</strong><span>${esc(at[0].place)}${at.length > 1 ? ` 等 ${at.length} 處` : ''}</span><small>${esc(owner(p))}</small>${accText(p.acc) ? '<small class="tag">有配件可選</small>' : ''}
     <span class="qty"><span>可借 <b>${free(p)}</b>${admin ? '／' + total(p) : ''}</span>${badge(admin ? partStatus(p) : free(p) ? ['in', '可登記'] : ['done', '已全數借出'])}</span></div></button>`).join('') ||
     `<div class="empty"><p>${picked.length ? '這個分類裡' : ''}找不到符合的零件</p>${picked.length ? `<button data-act="everything">${q ? '改搜尋全部零件' : '顯示全部零件'}</button>` : ''}</div>`;
 }
@@ -705,7 +708,7 @@ function partForm(id) {
       if (others.has(key) && !hadPlaces.some(y => y?.codes.includes(c))) return wrong(`產品編號「${c}」已經用在「${others.get(key)}」，請確認編號。`, 'f-codes-' + i);
       seen.add(key);
     }
-    const twice = list.findIndex((x, i) => list.findIndex(y => y.place === x.place) < i);
+    const twice = list.findIndex((x, i) => list.some((y, j) => j < i && (y.place === x.place || plain(y.place) === plain(x.place) && [x, y].some(z => z.place !== z.old?.place)))); // 只差空格或全半形也算重複；以前存的不擋
     if (twice >= 0) return wrong(`「${list[twice].place}」重複了，請合併成同一個位置。`, 'f-place-' + twice);
     const bare = formPlaces.findIndex(x => !x.old && !x.photos.length);
     if (bare >= 0) return wrong(`請為位置 ${bare + 1} 附上至少一張照片。`, 'f-photo-' + bare);
@@ -908,7 +911,7 @@ const placePick = (same, other, gone, pic = '') => `<div class="places" role="ra
   <div id="other-place" ${other || gone ? '' : 'hidden'}>${field('place', '其他地點', other || '', `list="places" maxlength="40" ${other || gone ? '' : 'disabled'}`)}</div>
   <p class="demo" id="new-place" hidden>這是新的地點，會加到零件的所在位置。</p>`;
 function placeEvents(parts) {
-  const hint = () => { const v = $('f-place').value.trim(); $('new-place').hidden = !$('f-back-other').checked || !v || parts.every(p => spot(p, v)); };
+  const hint = () => { const v = $('f-place').value.trim(); $('new-place').hidden = !$('f-back-other').checked || !v || parts.every(p => spot(p, samePlace(p, v))); };
   $('f-place').oninput = hint;
   hint();
   $('f-back-same').onchange = $('f-back-other').onchange = () => {
@@ -944,7 +947,7 @@ function returnForm(loanId) {
     const acc = lentAcc.map((a, i) => ({ name: a.name, qty: +$('f-racc-' + i).value })).filter(a => a.qty);
     if (!qty && !acc.length) return wrong(lentAcc.length ? '請至少歸還 1 個零件或配件。' : '請至少選擇 1 個要歸還的產品編號。', 'f-code-0');
     if (JSON.stringify(loan) !== snap) return wrong(`${STALE}。`);
-    const b = { receiver: d.receiver, place: d.back === 'same' ? l.from : d.place, date: admin ? d.date : isoDay(), photos: formPlaces[0].photos, qty, codes, acc };
+    const b = { receiver: d.receiver, place: d.back === 'same' ? l.from : samePlace(part(l.partId), d.place), date: admin ? d.date : isoDay(), photos: formPlaces[0].photos, qty, codes, acc };
     if (!admin) {
       const saved = change('', () => { loan.back = b; }, false);
       $('toast').hidden = true;
@@ -973,7 +976,7 @@ function returnAllForm(loanId) {
   formSubmit = d => {
     const now = find(), date = admin ? d.date : isoDay();
     if (JSON.stringify(now) !== snap) return wrong(`${STALE}。`);
-    const all = x => ({ receiver: d.receiver, place: d.back === 'same' ? x.from : d.place, date, photos: [], qty: x.qty, codes: [...(x.codes || [])], acc: (x.acc || []).filter(a => a.qty).map(a => ({ ...a })) });
+    const all = x => ({ receiver: d.receiver, place: d.back === 'same' ? x.from : samePlace(part(x.partId), d.place), date, photos: [], qty: x.qty, codes: [...(x.codes || [])], acc: (x.acc || []).filter(a => a.qty).map(a => ({ ...a })) });
     if (admin) {
       change(`${l.borrower} 已歸還 ${kinds(now)} 項`, () => { now.forEach(x => settle(x, all(x))); });
       return closePanel();
