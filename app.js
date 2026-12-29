@@ -184,7 +184,7 @@ function putBack(p, place, qty, photos = [], codes = []) {
   const x = spot(p, place);
   if (!x) return p.places.push({ place, qty, photos, codes });
   x.qty += qty;
-  x.codes = [...(x.codes || []), ...codes];
+  x.codes = [...(x.codes || []), ...codes].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
 }
 // back 是借用的人登記的歸還，管理員確認前仍算借出；逾期只算到登記歸還那天
 // 配件的在庫數量記在零件上，不分存放位置
@@ -1202,6 +1202,7 @@ $('pro-q').oninput = $('back-q').oninput = render;
 $('project-q').oninput = () => { ui.project = ''; render(); };
 addEventListener('hashchange', () => {
   if ($('dlg').open && !dirty) shut();
+  if (location.hash !== '#back') $('back-q').value = ''; // 共用電腦時，下一個人不會看到前一個人的紀錄
   render();
   scrollTo(0, 0);
 });
