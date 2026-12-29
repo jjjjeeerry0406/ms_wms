@@ -160,3 +160,6 @@ body{overflow-wrap:break-word}.card strong,.card span,.top h2,.loan>div,.slip h2
 .top h2{flex:1}.spot .top strong{flex:1;overflow-wrap:anywhere}.spot .top span,.top>button{flex:none}
 .more{text-align:center;padding:16px}
 main:focus{outline:none}
+/* 錯誤訊息固定在看得到的地方；有提示時多留空間，才不會擋住按鈕 */
+#err{position:sticky;bottom:0;z-index:1;background:#fff;padding:10px 0;border-top:1px solid var(--red)}
+#dlg:has(#toast:not([hidden])) #dlg-body{padding-bottom:128px}

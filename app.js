@@ -581,7 +581,11 @@ const codePick = (title, codes, on) => `<div><strong>${title}</strong> <small>�
 const pickedCodes = () => [...$('dlg-body').querySelectorAll('[name=code]:checked')].map(x => x.value);
 const splitCodes = text => text.split(/[\n,，、;；]+/).map(x => x.trim()).filter(Boolean);
 const summary = p => `<div class="sum"><div><strong>${esc(p.name)}</strong><br><small>${esc(owner(p))}</small></div></div>`;
-const wrong = (text, id) => { $('err').textContent = text; if (id) $(id)?.focus(); };
+const wrong = (text, id) => {
+  $('err').textContent = text;
+  if (text) $('toast').hidden = true; // 提示不要蓋住錯誤訊息
+  if (id) $(id)?.focus();
+};
 
 // 多張照片欄位，i 是 formPlaces 的索引
 function drawPhotos(i) {
