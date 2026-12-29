@@ -262,6 +262,9 @@ function thumb(ref, text, at) {
 }
 const placeCell = (ref, place, note = '') => `<div class="place">${thumb(ref, place)}<span>${esc(place)}${note}</span></div>`;
 
+// 倉庫還是空的時候
+const noParts = () => `<div class="empty"><p>還沒有零件</p>${admin ? '<button class="main" data-act="add">新增零件</button>' : ''}</div>`;
+
 /* ---------- 找零件 ---------- */
 function renderFind() {
   const pq = $('project-q').value.trim(), q = $('find-q').value.trim();
@@ -273,7 +276,7 @@ function renderFind() {
   // 每組的數字會依另一組的選擇計算，點下去就是看到的零件數
   const draw = (key, all, values, pool, sub) => {
     const item = (v, name, note, n) => `<button data-act="group" data-key="${key}" data-v="${esc(v)}" aria-pressed="${ui[key] === v}"><span>${esc(name)}</span>${note ? `<small>${esc(note)}</small>` : ''}<b>${n} 項</b></button>`;
-    $(key + '-groups').innerHTML = values.length ? item('', all, '', pool.length) + values.map(v => item(v, v, sub(v), pool.filter(p => p[key] === v).length)).join('') : '<p class="none">找不到符合的專案</p>';
+    $(key + '-groups').innerHTML = values.length ? item('', all, '', pool.length) + values.map(v => item(v, v, sub(v), pool.filter(p => p[key] === v).length)).join('') : `<p class="none">${key === 'dept' ? '目前沒有零件歸屬部門' : pq ? '找不到符合的專案' : '目前沒有零件歸屬專案'}</p>`;
   };
   draw('project', pq ? '全部符合的專案' : '全部專案', uniq('project').filter(v => !pq || projectHas(pq, v)), found.filter(p => inDept(p) && (!pq || projectHas(pq, p.project))), projectName);
   draw('dept', '全部部門', uniq('dept'), found.filter(inProject), () => '');
@@ -284,7 +287,7 @@ function renderFind() {
   $('cards').innerHTML = list.map(p => [p, free(p) ? p.places.filter(x => x.qty) : p.places]).map(([p, at]) => `<button class="card" data-act="${admin ? 'detail' : 'borrow'}" data-id="${p.id}" ${admin || free(p) ? '' : 'disabled'}>
     <img src="${esc(src(at[0].photos[0] || { kind: 'box', label: '無照片' }))}" alt="所在位置照片">
     <div><strong>${esc(p.name)}</strong><span>${esc(at[0].place)}${at.length > 1 ? ` 等 ${at.length} 處` : ''}</span><small>${esc(owner(p))}</small>${accText(p.acc) ? '<small class="tag">有配件可選</small>' : ''}
-    <span class="qty"><span>可借 <b>${free(p)}</b>${admin ? '／' + total(p) : ''}</span>${badge(admin ? partStatus(p) : free(p) ? ['in', '可登記'] : ['done', '已全數借出'])}</span></div></button>`).join('') ||
+    <span class="qty"><span>可借 <b>${free(p)}</b>${admin ? '／' + total(p) : ''}</span>${badge(admin ? partStatus(p) : free(p) ? ['in', '可登記'] : ['done', '已全數借出'])}</span></div></button>`).join('') || (live().length ? '' : noParts()) ||
     `<div class="empty"><p>${picked.length ? '這個分類裡' : ''}找不到符合的零件</p>${picked.length ? `<button data-act="everything">${q ? '改搜尋全部零件' : '顯示全部零件'}</button>` : ''}</div>`;
 }
 
@@ -367,7 +370,7 @@ function renderManage() {
   const groups = groupSlips(show, ([p, l]) => l ? slipKey(l) : p.id), more = groups.length - ui.shown;
   $('rows').innerHTML = show.length
     ? `<table><thead><tr>${heads.map(h => `<th>${h}</th>`).join('')}<th></th></tr></thead>${groups.slice(0, ui.shown).map(g => g[0][1] ? slip(g) : `<tbody>${row(g[0])}</tbody>`).join('')}</table>${more > 0 ? `<div class="more"><button data-act="more">顯示更多（還有 ${more} 組）</button></div>` : ''}`
-    : '<div class="empty"><p>沒有符合條件的紀錄</p><button data-act="clear">清除篩選</button></div>';
+    : !db.parts.length ? noParts() : '<div class="empty"><p>沒有符合條件的紀錄</p><button data-act="clear">清除篩選</button></div>';
 }
 
 /* ---------- 專案 ---------- */
@@ -379,7 +382,7 @@ function renderProjects() {
     return `<tr><td><strong>${id}</strong></td><td>${x.name ? esc(x.name) : '<span class="none">尚未填寫名稱</span>'}</td>
       <td>${n ? `<button class="link" data-act="project-parts" data-id="${id}">${n} 項</button>` : '0 項'}</td>
       <td><div class="acts"><button data-act="project-edit" data-id="${id}">編輯</button><button class="danger" data-act="project-delete" data-id="${id}">刪除</button></div></td></tr>`;
-  }).join('')}</tbody></table>` : '<div class="empty"><p>找不到符合的專案</p></div>';
+  }).join('')}</tbody></table>` : `<div class="empty"><p>${q ? '找不到符合的專案' : '還沒有專案'}</p></div>`;
 }
 function projectForm(code) {
   const x = db.projects.find(y => y.code === code);

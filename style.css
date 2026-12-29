@@ -20,6 +20,7 @@ header{background:var(--blue);color:#fff;display:flex;align-items:stretch;gap:32
 nav{display:flex;flex:1}
 nav a{color:#fff;text-decoration:none;display:flex;align-items:center;gap:8px;padding:0 20px;font-weight:600}
 nav a:hover{background:var(--deep)}nav a[aria-current]{background:#fff;color:var(--blue)}
+nav a span:empty{display:none}
 #late-count:not(:empty){background:var(--red);color:#fff;font-size:13px;border-radius:4px;padding:0 7px}
 .on-blue{align-self:center;background:none;color:#fff;border-color:#89a7d6;font-weight:400}.on-blue:hover{background:var(--deep)}
 main{flex:1;width:100%;max-width:1408px;margin:auto;padding:28px 24px 48px}
