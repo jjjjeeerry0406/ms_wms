@@ -228,8 +228,8 @@ const projectHas = (q, code) => !!code && has(q, code, projectName(code));
 // 每個關鍵字都要符合；不分大小寫、全形半形，也忽略內容裡的空格
 const has = (q, ...fields) => {
   if (!q) return true;
-  const text = fields.map(plain).join('|');
-  return q.split(/\s+/).every(w => text.includes(plain(w)));
+  const text = fields.map(plain).join('|'), bare = v => v.replace(/[-_\u2010-\u2015\u2212]/g, ''); // 打「PRJ2601」也找得到 PRJ-2601
+  return q.split(/\s+/).map(plain).every(w => text.includes(w) || (bare(w) && bare(text).includes(bare(w))));
 };
 
 function partStatus(p) {
