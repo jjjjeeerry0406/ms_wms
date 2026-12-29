@@ -11,7 +11,7 @@
   <a href="#find" class="logo"><img src="logo.svg" alt="夢想倉庫 Moonshine Warehouse"></a>
   <nav>
     <a href="#find" id="nav-find">找零件</a>
-    <a href="#back" id="nav-back">登記歸還</a>
+    <a href="#back" id="nav-back">我的借用</a>
     <a href="#manage" id="nav-manage">管理<span id="wait-count"></span><span id="back-count"></span><span id="late-count"></span></a>
     <a href="#projects" id="nav-projects">專案</a>
     <a href="#depts" id="nav-depts">部門</a>
@@ -45,10 +45,10 @@
 
 <main id="page-back" hidden>
   <div class="bar">
-    <h1>登記歸還</h1>
-    <input type="search" id="back-q" placeholder="搜尋姓名、零件或產品編號" aria-label="搜尋借出紀錄">
+    <h1>我的借用與歸還</h1>
+    <input type="search" id="back-q" placeholder="輸入完整姓名或產品編號" aria-label="輸入完整姓名或產品編號" autocomplete="off">
   </div>
-  <p class="lead">找到你借的零件，登記歸還後把零件交給倉儲管理員，管理員確認後才算歸還。</p>
+  <p class="lead">輸入姓名查看自己的紀錄。登記歸還後把零件交給倉儲管理員，管理員確認後才算歸還。</p>
   <div id="back-rows"></div>
 </main>
 

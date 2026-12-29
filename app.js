@@ -2,9 +2,12 @@ const KEY = 'warehouse-prototype-v2';
 const OLD_KEY = 'warehouse-prototype-v1';
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-const src = p => typeof p === 'string' ? p : samplePhoto(p);
+// 上傳的照片存在 IndexedDB，資料裡只記「img:編號」；pics 是已載入的照片
+const pics = new Map();
+const src = p => typeof p !== 'string' ? samplePhoto(p) : p.startsWith('img:') ? pics.get(p) || samplePhoto({ kind: 'box', label: '照片讀取中' }) : p;
 const day = s => s.replaceAll('-', '/');
 
+let savedText = localStorage.getItem(KEY); // 這個分頁最後讀到或存下的內容
 let db = load();
 let undoData = null;
 let toastTimer;
@@ -18,8 +21,11 @@ let formCoded = false;    // 目前編輯的零件是否逐一編號
 let formAcc = [];         // 零件表單中的配件
 let lastSent = null;      // 剛送出的登記，按「再登記其他零件」時沿用姓名與單位
 let nextBorrow = null;
+let lastLent = null;      // 管理員上一筆借出的人名與單位，連續借出時可以沿用
 let formSubmit = null;    // 目前表單的送出處理
-let backTo = null;        // 表單關閉後要回到哪個零件明細
+let backTo = null;        // 表單關閉後要重新打開的畫面（函式）
+let here = null;          // 重新打開目前面板的函式，從這裡再開表單時可以回來
+let dirty = false;        // 表單填過但還沒送出
 const ui = { project: '', dept: '', tab: 'all' };
 
 function load() {
@@ -41,6 +47,11 @@ function withProjects(data) {
   data.admins ??= [{ ...DEMO_ADMIN }];
   addCodes(data);
   for (const p of data.parts) p.acc ??= sampleAcc(p.name); // 加入配件功能之前存的零件
+  for (const l of data.loans) {
+    l.codes ??= [];
+    l.acc ??= [];
+    if (l.back) l.back.codes ??= l.codes.slice(0, l.back.qty);
+  }
   return data;
 }
 // 加入產品編號之前存的範例零件沒有 coded，補上編號；數量與借還紀錄不變
@@ -68,7 +79,28 @@ function upgrade(old) {
   return { parts, loans };
 }
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(db)); return true; } catch { return false; }
+  const text = JSON.stringify(db);
+  try { localStorage.setItem(KEY, text); savedText = text; return true; } catch { return false; }
+}
+// 其他分頁改過資料就重新讀取；每次操作前都會檢查，才不會用舊資料蓋掉新的。有更新時傳回 true
+function sync() {
+  const text = localStorage.getItem(KEY);
+  if (!text || text === savedText) return false;
+  savedText = text;
+  db = load();
+  undoData = null;
+  $('toast').hidden = true;
+  if (admin && !adminOf(me)) { actions.logout(); return true; } // 帳號已在其他分頁刪除
+  render();
+  if ($('dlg').open && !formSubmit) here?.(); // 正在看的明細一起更新；填到一半的表單送出時才檢查
+  loadPhotos().catch(() => {});
+  return true;
+}
+// 詢問視窗開著時收不到其他分頁的更新，所以回答後要再同步一次
+function sure(text) {
+  const yes = confirm(text);
+  sync();
+  return yes;
 }
 // 所有資料異動都走這裡，才能統一提供「復原」
 function change(message, fn, undo = true) {
@@ -77,10 +109,63 @@ function change(message, fn, undo = true) {
   const saved = save();
   render();
   toast(saved ? message : message + '（瀏覽器空間不足，重新整理後會遺失）', undo);
+  return saved;
+}
+const unsaved = saved => saved ? '' : '<p class="err">瀏覽器空間不足，這筆登記沒有存下來，請直接告訴倉儲管理員。</p>';
+
+/* ---------- 照片儲存 ---------- */
+// 瀏覽器不支援或空間不足時會失敗，呼叫的地方就改把照片直接存在資料裡
+const picStore = new Promise((ok, fail) => {
+  const q = indexedDB.open('warehouse-photos', 1);
+  q.onupgradeneeded = () => q.result.createObjectStore('photos');
+  q.onsuccess = () => ok(q.result);
+  q.onerror = fail;
+});
+picStore.catch(() => {});
+async function withPics(mode, fn) {
+  const tx = (await picStore).transaction('photos', mode), out = fn(tx.objectStore('photos'));
+  await new Promise((ok, fail) => { tx.oncomplete = ok; tx.onerror = tx.onabort = fail; });
+  return out?.result;
+}
+async function keepPhoto(url) {
+  const ref = `img:${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  try { await withPics('readwrite', t => t.put(url, ref)); } catch { return url; }
+  pics.set(ref, url);
+  return ref;
+}
+const photoLists = data => [...data.parts.flatMap(p => p.places), ...data.loans.flatMap(l => [l.ret, l.back])].filter(x => x?.photos);
+async function loadPhotos() {
+  const need = photoLists(db).flatMap(x => x.photos).filter(p => typeof p === 'string' && p.startsWith('img:') && !pics.has(p));
+  if (!need.length) return;
+  await Promise.all(need.map(async ref => {
+    const url = await withPics('readonly', t => t.get(ref));
+    if (url) pics.set(ref, url);
+  }));
+  render();
+  if ($('dlg').open && !formSubmit) here?.();
+}
+// 開啟網頁時：載入照片、把舊資料裡的照片搬過來、清掉一天前就沒有用到的照片
+async function startPhotos() {
+  await loadPhotos();
+  const moved = new Map();
+  for (const p of photoLists(db).flatMap(x => x.photos)) {
+    if (typeof p === 'string' && p.startsWith('data:') && !moved.has(p)) moved.set(p, await keepPhoto(p));
+  }
+  if (moved.size) {
+    for (const x of photoLists(db)) x.photos = x.photos.map(p => moved.get(p) || p);
+    save();
+  }
+  const used = JSON.stringify(db), old = Date.now() - 864e5;
+  const keys = await withPics('readonly', t => t.getAllKeys());
+  const junk = keys.filter(k => +k.slice(4).split('-')[0] < old && !used.includes(k));
+  if (junk.length) await withPics('readwrite', t => { junk.forEach(k => t.delete(k)); });
 }
 
 /* ---------- 計算 ---------- */
 const part = id => db.parts.find(p => p.id === id);
+const loanOf = id => db.loans.find(l => l.id === id);
+// 刪除的零件若有借還紀錄會留著（gone），只在紀錄裡出現
+const live = () => db.parts.filter(p => !p.gone);
 // 還沒結束的紀錄，包含待交付
 const openLoans = id => db.loans.filter(l => l.partId === id && !l.ret);
 const sumQty = list => list.reduce((n, l) => n + l.qty, 0);
@@ -113,7 +198,9 @@ const accLine = l => accText(l.acc) ? `<br>配件：${esc(accText(l.acc))}` : ''
 const accOut = (id, name) => openLoans(id).reduce((n, l) => n + (l.acc?.find(a => a.name === name)?.qty || 0), 0);
 const amount = l => l.qty ? `${l.qty} 個` : '只剩配件'; // 零件先還、配件還沒還
 // 同一個借出者在同一天借出的，算同一張單
-const slipKey = l => [l.borrower, l.borrowerUnit || '', l.start].join('|').toLowerCase().replace(/\s/g, '');
+const plain = v => String(v || '').normalize('NFKC').toLowerCase().replace(/\s/g, '');
+const plainUnit = v => plain(v).replace(/(.)(部門|部|課|組|處|室|科|中心)$/, '$1'); // 「研發」和「研發部」當作同一個單位
+const slipKey = l => [plain(l.borrower), plainUnit(l.borrowerUnit), l.start].join('|');
 const sameSlip = l => db.loans.filter(x => slipKey(x) === slipKey(l));
 const countSlips = list => new Set(list.map(slipKey)).size;
 function groupSlips(list, keyOf = slipKey) {
@@ -124,7 +211,7 @@ function groupSlips(list, keyOf = slipKey) {
 const isLate = l => !l.ret && !l.pending && l.due < (l.back?.date || isoDay());
 const nextId = (list, prefix) => prefix + String(Math.max(0, ...list.map(x => +x.id.slice(2))) + 1).padStart(4, '0');
 const NONE = '不歸屬'; // 只用在畫面上；資料存空字串，所以不會出現在分類清單，也搜尋不到
-const uniq = key => [...new Set(db.parts.map(p => p[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-Hant'));
+const uniq = key => [...new Set(live().map(p => p[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-Hant'));
 const OTHER = '__other'; // 下拉選單的「其他」
 const sameText = (a, b) => a.toUpperCase() === b.toUpperCase();
 const projectName = code => db.projects.find(x => x.code === code)?.name || '';
@@ -144,7 +231,7 @@ function partStatus(p) {
 }
 function loanStatus(l) {
   if (!l) return ['in', '在庫'];
-  if (l.pending) return ['wait', '待交付'];
+  if (l.pending) return l.due < isoDay() ? ['late', '待交付・已過歸還日'] : ['wait', '待交付'];
   if (l.ret) return ['done', '已歸還'];
   if (l.back) return ['wait', '待確認歸還'];
   if (isLate(l)) return ['late', `逾期 ${Math.round((Date.parse(isoDay()) - Date.parse(l.due)) / 864e5)} 天`];
@@ -152,7 +239,11 @@ function loanStatus(l) {
 }
 const badge = ([c, t]) => `<span class="st ${c}">${t}</span>`;
 // ref 指向一組照片：「零件編號|位置」或借用編號
-const photosOf = ref => ref.startsWith('L-') ? (l => (l?.ret || l?.back)?.photos || [])(db.loans.find(l => l.id === ref)) : spot(part(ref.split('|')[0]), ref.slice(ref.indexOf('|') + 1))?.photos || [];
+function photosOf(ref) {
+  if (ref.startsWith('L-')) { const l = loanOf(ref); return (l?.ret || l?.back)?.photos || []; }
+  const p = part(ref.split('|')[0]);
+  return p && spot(p, ref.slice(ref.indexOf('|') + 1))?.photos || [];
+}
 function thumb(ref, text, at) {
   const list = photosOf(ref);
   if (!list.length) return '<span class="nopic">無照片</span>';
@@ -172,29 +263,34 @@ function renderFind() {
     const item = (v, name, note, n) => `<button data-act="group" data-key="${key}" data-v="${esc(v)}" aria-pressed="${ui[key] === v}"><span>${esc(name)}</span>${note ? `<small>${esc(note)}</small>` : ''}<b>${n} 項</b></button>`;
     $(key + '-groups').innerHTML = values.length ? item('', all, '', pool.length) + values.map(v => item(v, v, sub(v), pool.filter(p => p[key] === v).length)).join('') : '<p class="none">找不到符合的專案</p>';
   };
-  draw('project', pq ? '全部符合的專案' : '全部專案', uniq('project').filter(v => !pq || projectHas(pq, v)), db.parts.filter(p => inDept(p) && (!pq || projectHas(pq, p.project))), projectName);
-  draw('dept', '全部部門', uniq('dept'), db.parts.filter(inProject), () => '');
+  draw('project', pq ? '全部符合的專案' : '全部專案', uniq('project').filter(v => !pq || projectHas(pq, v)), live().filter(p => inDept(p) && (!pq || projectHas(pq, p.project))), projectName);
+  draw('dept', '全部部門', uniq('dept'), live().filter(inProject), () => '');
   const picked = [ui.project ? projectText(ui.project) : pq && `專案符合「${pq}」`, ui.dept].filter(Boolean);
   $('group-title').textContent = picked.join('・') || '全部零件';
-  const list = db.parts.filter(p => inProject(p) && inDept(p) && has(q, p.name, p.id, names(p), p.project, projectName(p.project), p.dept, codesOf(p).join(' '), p.acc.map(a => a.name).join(' ')));
+  const list = live().filter(p => inProject(p) && inDept(p) && has(q, p.name, p.id, names(p), p.project, projectName(p.project), p.dept, codesOf(p).join(' '), admin ? openLoans(p.id).flatMap(l => l.codes || []).join(' ') : '', p.acc.map(a => a.name).join(' ')));
   $('cards').innerHTML = list.map(p => `<button class="card" data-act="${admin ? 'detail' : 'borrow'}" data-id="${p.id}" ${admin || free(p) ? '' : 'disabled'}>
     <img src="${esc(src(p.places[0].photos[0] || { kind: 'box', label: '無照片' }))}" alt="所在位置照片">
-    <div><strong>${esc(p.name)}</strong><span>${esc(p.places[0].place)}${p.places.length > 1 ? ` 等 ${p.places.length} 處` : ''}</span><small>${esc(owner(p))}</small>
+    <div><strong>${esc(p.name)}</strong><span>${esc(p.places[0].place)}${p.places.length > 1 ? ` 等 ${p.places.length} 處` : ''}</span><small>${esc(owner(p))}</small>${accText(p.acc) ? '<small class="tag">有配件可選</small>' : ''}
     <span class="qty"><span>可借 <b>${free(p)}</b>${admin ? '／' + total(p) : ''}</span>${badge(admin ? partStatus(p) : free(p) ? ['in', '可登記'] : ['done', '已全數借出'])}</span></div></button>`).join('') ||
     `<div class="empty"><p>${picked.length ? '這個分類裡' : ''}找不到符合的零件</p>${picked.length ? `<button data-act="everything">${q ? '改搜尋全部零件' : '顯示全部零件'}</button>` : ''}</div>`;
 }
 
 const backText = b => [b.qty && `${b.qty} 個`, accText(b.acc)].filter(Boolean).join('、');
 /* ---------- 登記歸還 ---------- */
+const canReturn = l => !l.ret && !l.pending && !l.back;
+// 輸入完整姓名或產品編號才顯示，避免看到或動到別人的紀錄
 function renderBack() {
-  const q = $('back-q').value.trim();
-  const list = db.loans.filter(l => !l.ret && !l.pending).map(l => [l, part(l.partId)])
-    .filter(([l, p]) => has(q, l.borrower, l.borrowerUnit || '', p.name, l.from, (l.codes || []).join(' '), accText(l.acc))).sort((a, b) => !!a[0].back - !!b[0].back || a[0].due.localeCompare(b[0].due));
-  const item = ([l, p]) => `<div class="loan"><div><strong>${esc(p.name)}</strong><span>${amount(l)} ${badge(loanStatus(l))}</span>
+  const q = plain($('back-q').value), mine = l => plain(l.borrower) === q;
+  const list = !q ? [] : db.loans.filter(l => !l.ret && (mine(l) || (l.codes || []).some(c => plain(c) === q))).sort((a, b) => a.due.localeCompare(b.due));
+  const item = l => `<div class="loan"><div><strong>${esc(part(l.partId).name)}</strong><span>${amount(l)} ${badge(loanStatus(l))}</span>
     <small>預計 ${day(l.due)} 歸還・取自 ${esc(l.from)}${codeLine(l)}${accLine(l)}</small></div>
-    ${l.back ? `<small>已登記歸還 ${backText(l.back)}，請把零件交給倉儲管理員確認。</small>` : `<div class="acts"><button class="main" data-act="return" data-id="${l.id}">登記歸還</button></div>`}</div>`;
-  $('back-rows').innerHTML = groupSlips(list, x => slipKey(x[0])).map(g => `<section class="slip"><h2>${esc(withUnit(g[0][0].borrower, g[0][0].borrowerUnit))}</h2><p>${day(g[0][0].start)} 借出，共 ${g.length} 項</p>${g.map(item).join('')}</section>`).join('') ||
-    `<div class="empty"><p>${q ? '找不到符合的借出紀錄' : '目前沒有借出中的零件'}</p></div>`;
+    ${l.pending ? `<small>還沒領取，請找倉儲管理員交付。</small><div class="acts"><button data-act="modify" data-id="${l.id}">修改</button><button class="danger" data-act="cancel" data-id="${l.id}">取消登記</button></div>`
+    : l.back ? `<small>已登記歸還 ${esc(backText(l.back))}，請把零件交給倉儲管理員確認。</small><div class="acts"><button data-act="unback" data-id="${l.id}">取消歸還登記</button></div>`
+    : `<div class="acts"><button class="main" data-act="return" data-id="${l.id}">登記歸還</button></div>`}</div>`;
+  $('back-rows').innerHTML = groupSlips(list).map(g => {
+    const n = g.filter(canReturn).length;
+    return `<section class="slip"><h2>${esc(withUnit(g[0].borrower, g[0].borrowerUnit))}</h2><p>${day(g[0].start)} 的借用單，共 ${g.length} 項</p>${n > 1 && mine(g[0]) ? `<div class="acts"><button class="main" data-act="return-all" data-id="${g[0].id}">整張登記歸還（${n} 項）</button></div>` : ''}${g.map(item).join('')}</section>`;
+  }).join('') || `<div class="empty"><p>${q ? '找不到符合的紀錄。請輸入登記時填的完整姓名，或完整的產品編號。' : '輸入你的姓名，就會列出你登記和借出中的零件。'}</p></div>`;
 }
 
 /* ---------- 管理 ---------- */
@@ -219,7 +315,7 @@ function renderManage() {
   // 每筆借還紀錄一列；還有庫存的零件另列一列「在庫」
   const rows = db.parts.flatMap(p => {
     const loans = db.loans.filter(l => l.partId === p.id).reverse();
-    return [...(free(p) || !openLoans(p.id).length ? [[p, null]] : []), ...loans.map(l => [p, l])];
+    return [...(!p.gone && (free(p) || !openLoans(p.id).length) ? [[p, null]] : []), ...loans.map(l => [p, l])];
   }).filter(([p, l]) => (!pj || projectHas(pj, p.project)) && (!dp || p.dept === dp) &&
     has(q, p.name, p.id, projectText(p.project), l ? l.from : names(p), l?.borrower || '', l?.borrowerUnit || '', l?.lender || '', l?.lenderUnit || '', (l?.ret || l?.back)?.receiver || '', (l?.ret || l?.back)?.place || '', (l ? l.codes || [] : codesOf(p)).join(' '), (l ? l.acc || [] : p.acc).map(a => a.name).join(' ')));
   const rank = l => l?.pending || l?.back ? -1 : !l ? 2 : l.ret ? 3 : isLate(l) ? 0 : 1;
@@ -234,8 +330,8 @@ function renderManage() {
   const who = (name, unit) => esc(name) + (unit ? `<small>${esc(unit)}</small>` : '');
   const row = ([p, l]) => {
     const cells = [
-      `<button class="link" data-act="detail" data-id="${p.id}">${esc(p.name)}</button><small>${esc(owner(p))}</small>${accText(l ? l.acc : p.acc) ? `<small>配件：${esc(accText(l ? l.acc : p.acc))}</small>` : ''}`,
-      `${l ? l.qty : free(p)}<small>總數 ${total(p)}</small>${l?.back ? `<small>登記歸還 ${esc(backText(l.back))}</small>` : ''}`,
+      `<button class="link" data-act="detail" data-id="${p.id}">${esc(p.name)}</button>${p.gone ? '<small>（零件已刪除）</small>' : ''}<small>${esc(owner(p))}</small>${accText(l ? l.acc : p.acc) ? `<small>配件：${esc(accText(l ? l.acc : p.acc))}</small>` : ''}`,
+      `${l ? l.qty : free(p)}${p.gone ? '' : `<small>總數 ${total(p)}</small>`}${l?.back ? `<small>登記歸還 ${esc(backText(l.back))}</small>` : ''}`,
       p.coded ? esc(shortCodes(l ? l.codes : codesOf(p))) : none,
       l ? placeCell(`${p.id}|${l.from}`, l.from) : `<div class="places">${p.places.map(x => placeCell(`${p.id}|${x.place}`, x.place, `<small>${x.qty} 個</small>`)).join('')}</div>`,
       l ? who(l.borrower, l.borrowerUnit) : none,
@@ -244,14 +340,14 @@ function renderManage() {
       l?.ret ? `${esc(l.ret.receiver)}<small>${day(l.ret.date)}</small>` : l?.back?.receiver ? `${esc(l.back.receiver)}<small>待確認</small>` : none,
       l?.ret ? placeCell(l.id, l.ret.place) : l?.back ? placeCell(l.id, l.back.place, '<small>待確認</small>') : none,
       badge(loanStatus(l)),
-      !l ? `<button data-act="borrow" data-id="${p.id}" ${free(p) ? '' : 'disabled'}>借出</button>` : l.ret ? '' : l.pending ? `<div class="acts"><button class="main" data-act="deliver" data-id="${l.id}">確認交付</button><button class="danger" data-act="cancel" data-id="${l.id}">刪除</button></div>` : `<button class="main" data-act="return" data-id="${l.id}">${l.back ? '確認歸還' : '歸還'}</button>`,
+      !l ? `<button data-act="borrow" data-id="${p.id}" ${free(p) ? '' : 'disabled'}>借出</button>` : l.ret ? '' : l.pending ? `<div class="acts"><button class="main" data-act="deliver" data-id="${l.id}">確認交付</button><button class="danger" data-act="cancel" data-id="${l.id}">刪除</button></div>` : `<div class="acts"><button class="main" data-act="return" data-id="${l.id}">${l.back ? '確認歸還' : '歸還'}</button>${l.back ? '' : `<button data-act="modify" data-id="${l.id}">修改</button>`}</div>`,
     ];
     return '<tr>' + cells.map((c, i) => `<td data-l="${heads[i] || ''}"${[4, 5, 7].includes(i) ? ' class="who"' : ''}>${c}</td>`).join('') + '</tr>';
   };
   const slip = list => {
-    const l = list[0][1], all = sameSlip(l), wait = all.filter(x => x.pending).length;
+    const l = list[0][1], all = sameSlip(l), wait = all.filter(x => x.pending).length, back = all.filter(x => x.back).length, out = all.filter(canReturn).length;
     return `<tbody class="slip"><tr class="slip-head"><td colspan="${heads.length + 1}"><div><span><strong>${esc(withUnit(l.borrower, l.borrowerUnit))}</strong> ${day(l.start)} 的借用單，共 ${all.length} 項${list.length < all.length ? `，目前顯示 ${list.length} 項` : ''}</span>
-      ${wait > 1 ? `<button class="main" data-act="deliver-all" data-id="${l.id}">全部確認交付（${wait} 項）</button>` : ''}</div></td></tr>${list.map(row).join('')}</tbody>`;
+      <span class="acts">${wait > 1 ? `<button class="main" data-act="deliver-all" data-id="${l.id}">全部確認交付（${wait} 項）</button>` : ''}${back > 1 ? `<button class="main" data-act="confirm-all" data-id="${l.id}">全部確認歸還（${back} 項）</button>` : ''}${out > 1 ? `<button data-act="return-all" data-id="${l.id}">整張歸還（${out} 項）</button>` : ''}</span></div></td></tr>${list.map(row).join('')}</tbody>`;
   };
   $('rows').innerHTML = show.length
     ? `<table><thead><tr>${heads.map(h => `<th>${h}</th>`).join('')}<th></th></tr></thead>${groupSlips(show, ([p, l]) => l ? slipKey(l) : p.id).map(g => g[0][1] ? slip(g) : `<tbody>${row(g[0])}</tbody>`).join('')}</table>`
@@ -263,7 +359,7 @@ function renderProjects() {
   const q = $('pro-q').value.trim();
   const list = db.projects.filter(x => has(q, x.code, x.name)).sort((a, b) => a.code.localeCompare(b.code, 'zh-Hant'));
   $('project-rows').innerHTML = list.length ? `<table><thead><tr><th>專案編號</th><th>專案名稱</th><th>零件</th><th></th></tr></thead><tbody>${list.map(x => {
-    const n = db.parts.filter(p => p.project === x.code).length, id = esc(x.code);
+    const n = live().filter(p => p.project === x.code).length, id = esc(x.code);
     return `<tr><td><strong>${id}</strong></td><td>${x.name ? esc(x.name) : '<span class="none">尚未填寫名稱</span>'}</td>
       <td>${n ? `<button class="link" data-act="project-parts" data-id="${id}">${n} 項</button>` : '0 項'}</td>
       <td><div class="acts"><button data-act="project-edit" data-id="${id}">編輯</button><button class="danger" data-act="project-delete" data-id="${id}">刪除</button></div></td></tr>`;
@@ -292,7 +388,7 @@ function projectForm(code) {
 function renderDepts() {
   const list = [...db.depts].sort((a, b) => a.localeCompare(b, 'zh-Hant'));
   $('dept-rows').innerHTML = list.length ? `<table><thead><tr><th>部門名稱</th><th>零件</th><th></th></tr></thead><tbody>${list.map(name => {
-    const n = db.parts.filter(p => p.dept === name).length, id = esc(name);
+    const n = live().filter(p => p.dept === name).length, id = esc(name);
     return `<tr><td><strong>${id}</strong></td><td>${n ? `<button class="link" data-act="dept-parts" data-id="${id}">${n} 項</button>` : '0 項'}</td>
       <td><div class="acts"><button data-act="dept-edit" data-id="${id}">編輯</button><button class="danger" data-act="dept-delete" data-id="${id}">刪除</button></div></td></tr>`;
   }).join('')}</tbody></table>` : '<div class="empty"><p>還沒有部門</p></div>';
@@ -355,7 +451,7 @@ function render() {
   }
   if (!admin && page !== 'find' && page !== 'back') {
     history.replaceState(null, '', '#find');
-    loginForm(page);
+    if (!($('dlg').open && dirty)) loginForm(page); // 正在填的表單不要蓋掉
     page = 'find';
   }
   document.querySelectorAll('[data-admin]').forEach(b => { b.hidden = !admin; });
@@ -376,49 +472,69 @@ function render() {
 }
 
 /* ---------- 側邊面板 ---------- */
+let panelAt = 0;
 function panel(html) {
+  panelAt = Date.now();
   $('dlg-body').innerHTML = html;
   if (!$('dlg').open) $('dlg').showModal();
   $('dlg').scrollTop = 0;
+  here = null;
+  dirty = false;
+}
+function shut() {
+  backTo = here = formSubmit = null;
+  dirty = false;
+  if ($('dlg').open) $('dlg').close();
 }
 function closePanel() {
-  const id = backTo;
+  const go = backTo;
+  if (!go) return shut();
   backTo = formSubmit = null;
-  if (id && part(id)) detail(id); else $('dlg').close();
+  go();
 }
+const cameFrom = () => $('dlg').open ? here : null; // 從哪個畫面打開表單
+const keepText = () => !(dirty && formSubmit && $('dlg').open) || sure('填寫的內容還沒送出，確定要放棄嗎？');
+const STALE = '這筆資料已在其他視窗更新，請重新查看';
+function stale() { shut(); render(); toast(STALE); }
 const top_ = title => `<div class="top"><h2>${title}</h2><button type="button" data-act="close">關閉</button></div>`;
 
 const codeLine = l => l.codes?.length ? `<br>產品編號：${esc(l.codes.join('、'))}` : '';
 function detail(id) {
   const p = part(id);
+  if (!p) return shut();
   backTo = formSubmit = null;
   const now = openLoans(id).filter(l => !l.pending), waits = openLoans(id).filter(l => l.pending), old = db.loans.filter(l => l.partId === id && l.ret).reverse();
-  panel(`${top_(esc(p.name))}
-    <dl><dt>可借數量</dt><dd><strong>${free(p)}</strong>／總數 ${total(p)}</dd>
-    ${p.project ? `<dt>專案編號</dt><dd>${esc(projectText(p.project))}</dd>` : ''}${p.dept ? `<dt>歸屬部門</dt><dd>${esc(p.dept)}</dd>` : ''}<dt>零件編號</dt><dd>${p.id}</dd>${p.acc.length ? `<dt>配件</dt><dd>${p.acc.map(a => `${esc(a.name)}：在庫 ${a.qty} 個${accOut(id, a.name) ? `，借出或待交付 ${accOut(id, a.name)} 個` : ''}`).join('<br>')}</dd>` : ''}</dl>
-    <div class="acts"><button class="main" data-act="borrow" data-id="${id}" ${free(p) ? '' : 'disabled'}>${free(p) ? '借出' : '已全數借出'}</button>
+  panel(`${top_(esc(p.name))}${p.gone ? '<p class="demo">這個零件已刪除，只保留借還紀錄。</p>' : ''}
+    <dl>${p.gone ? '' : `<dt>可借數量</dt><dd><strong>${free(p)}</strong>／總數 ${total(p)}</dd>`}
+    ${p.project ? `<dt>專案編號</dt><dd>${esc(projectText(p.project))}</dd>` : ''}${p.dept ? `<dt>歸屬部門</dt><dd>${esc(p.dept)}</dd>` : ''}<dt>零件編號</dt><dd>${p.id}</dd>${p.acc.length && !p.gone ? `<dt>配件</dt><dd>${p.acc.map(a => `${esc(a.name)}：在庫 ${a.qty} 個${accOut(id, a.name) ? `，借出或待交付 ${accOut(id, a.name)} 個` : ''}`).join('<br>')}</dd>` : ''}</dl>
+    ${p.gone ? '' : `<div class="acts"><button class="main" data-act="borrow" data-id="${id}" ${free(p) ? '' : 'disabled'}>${free(p) ? '借出' : '已全數借出'}</button>
     <button data-act="edit" data-id="${id}">編輯資料</button><button class="danger" data-act="delete" data-id="${id}">刪除</button></div>
     <div><h3>所在位置</h3>${p.places.map(x => `<div class="spot"><div class="top"><strong>${esc(x.place)}</strong><span>在庫 ${x.qty} 個</span></div>${p.coded && x.qty ? `<small>產品編號：${esc(x.codes.join('、'))}</small>` : ''}
-      <div class="pics">${x.photos.map((_, i) => thumb(`${id}|${x.place}`, x.place, i)).join('') || '<span class="none">沒有照片</span>'}</div></div>`).join('')}</div>
+      <div class="pics">${x.photos.map((_, i) => thumb(`${id}|${x.place}`, x.place, i)).join('') || '<span class="none">沒有照片</span>'}</div></div>`).join('')}</div>`}
     ${waits.length ? `<div><h3>待交付</h3>${waits.map(l => `<div class="loan"><div><strong>${esc(withUnit(l.borrower, l.borrowerUnit))}</strong> 登記借用 ${amount(l)} ${badge(loanStatus(l))}
-      <br><small>${day(l.start)} 至 ${day(l.due)}・取自 ${esc(l.from)}${codeLine(l)}${accLine(l)}</small></div><div class="acts"><button class="main" data-act="deliver" data-id="${l.id}">確認交付</button><button data-act="cancel" data-id="${l.id}">退回登記</button></div></div>`).join('')}</div>` : ''}
-    <div><h3>目前借出</h3>${now.map(l => `<div class="loan"><div><strong>${esc(withUnit(l.borrower, l.borrowerUnit))}</strong> 借走 ${amount(l)} ${badge(loanStatus(l))}
-      <br><small>${day(l.start)} 至 ${day(l.due)}・${esc(withUnit(l.lender, l.lenderUnit))} 交付・取自 ${esc(l.from)}${codeLine(l)}${accLine(l)}${l.back ? `<br>已登記歸還 ${esc(backText(l.back))}，等待確認` : ''}</small></div><div class="acts">${l.back ? `<button class="main" data-act="return" data-id="${l.id}">確認歸還</button><button data-act="unback" data-id="${l.id}">退回歸還登記</button>` : `<button data-act="return" data-id="${l.id}">歸還</button><button data-act="cancel" data-id="${l.id}">取消登記</button>`}</div></div>`).join('') || '<p class="none">沒有借出中的紀錄</p>'}</div>
+      <br><small>${day(l.start)} 至 ${day(l.due)}・取自 ${esc(l.from)}${codeLine(l)}${accLine(l)}</small></div><div class="acts"><button class="main" data-act="deliver" data-id="${l.id}">確認交付</button><button data-act="modify" data-id="${l.id}">修改</button><button data-act="cancel" data-id="${l.id}">退回登記</button></div></div>`).join('')}</div>` : ''}
+    ${p.gone ? '' : `<div><h3>目前借出</h3>${now.map(l => `<div class="loan"><div><strong>${esc(withUnit(l.borrower, l.borrowerUnit))}</strong> 借走 ${amount(l)} ${badge(loanStatus(l))}
+      <br><small>${day(l.start)} 至 ${day(l.due)}・${esc(withUnit(l.lender, l.lenderUnit))} 交付・取自 ${esc(l.from)}${codeLine(l)}${accLine(l)}${l.back ? `<br>已登記歸還 ${esc(backText(l.back))}，等待確認` : ''}</small></div><div class="acts">${l.back ? `<button class="main" data-act="return" data-id="${l.id}">確認歸還</button><button data-act="unback" data-id="${l.id}">退回歸還登記</button>` : `<button data-act="return" data-id="${l.id}">歸還</button><button data-act="modify" data-id="${l.id}">修改／延期</button><button data-act="cancel" data-id="${l.id}">取消登記</button>`}</div></div>`).join('') || '<p class="none">沒有借出中的紀錄</p>'}</div>`}
     <div><h3>歸還紀錄</h3>${old.map(l => `<div class="loan"><div class="place">${thumb(l.id, l.ret.place)}<div><strong>${esc(withUnit(l.borrower, l.borrowerUnit))}</strong> 歸還 ${l.qty ? `${l.qty} 個` : '配件'}，${esc(l.ret.receiver)} 接收
       <br><small>${day(l.ret.date)}・放在 ${esc(l.ret.place)}${codeLine(l)}${accLine(l)}</small></div></div></div>`).join('') || '<p class="none">還沒有歸還紀錄</p>'}</div>`);
+  here = () => detail(id);
 }
 
 /* ---------- 表單 ---------- */
 const field = (name, label, value = '', attrs = '', cls = '') =>
-  `<label class="${cls}"><span>${label}</span><input id="f-${name}" name="${name}" value="${esc(value)}" required autocomplete="off" ${attrs}></label>`;
+  `<label class="${cls}"><span>${label}</span><input id="f-${name}" name="${name}" value="${esc(value)}" required autocomplete="off" ${attrs.includes('maxlength') ? '' : 'maxlength="60"'} ${attrs}></label>`;
 // 交付者一律自己打字，不提供建議名單
-const lenderFields = l => field('lender', '交付者', l?.lender, '', 'half') + field('lenderUnit', '交付者所屬單位', l?.lenderUnit, '', 'half');
+const SHORT = 'maxlength="20"'; // 姓名與單位
+const lenderFields = l => field('lender', '交付者', l?.lender, SHORT, 'half') + field('lenderUnit', '交付者所屬單位', l?.lenderUnit, SHORT, 'half');
+// 最長借一年
+const yearAfter = d => +d.slice(0, 4) + 1 + d.slice(4);
+const dueError = (due, start, min = start) => due < min ? (min === start ? '預計歸還日期不能早於借出日期。' : '預計歸還日期不能早於今天。') : due > yearAfter(start) ? '預計歸還日期最多只能到借出後一年。' : '';
 const withUnit = (name, unit) => name + (unit ? `（${unit}）` : ''); // 舊紀錄沒有單位
 // 下拉選單；選「其他」時才出現必填的空白欄位
 const pickField = (key, label, value, list, extras) => `<div class="half choose">
   <label><span>${label}</span><select id="f-${key}" name="${key}" required data-pick><option value="">請選擇</option><option ${value === NONE ? 'selected' : ''}>${NONE}</option>
   ${list.map(([v, text]) => `<option value="${esc(v)}" ${v === value ? 'selected' : ''}>${esc(text)}</option>`).join('')}<option value="${OTHER}">其他（自行輸入）</option></select></label>
-  ${extras.map(([name, text]) => `<label hidden><span>${text}</span><input id="f-${name}" name="${name}" required disabled autocomplete="off"></label>`).join('')}</div>`;
+  ${extras.map(([name, text]) => `<label hidden><span>${text}</span><input id="f-${name}" name="${name}" required disabled autocomplete="off" maxlength="60"></label>`).join('')}</div>`;
 function syncPicks() {
   const picks = [$('f-project'), $('f-dept')];
   picks.forEach((s, i) => {
@@ -432,10 +548,10 @@ function syncPicks() {
 const options = (id, list) => `<datalist id="${id}">${list.map(v => `<option value="${esc(v)}">`).join('')}</datalist>`;
 // 沒登入的人不提供姓名建議，避免看到其他人的借用資料
 const people = () => !admin ? '' : options('people', [...new Set([...db.admins.filter(x => x.name !== DEMO_ADMIN.name).map(x => x.name), ...PEOPLE, ...db.loans.flatMap(l => [l.borrower, l.lender, l.ret?.receiver])])].filter(Boolean));
-const places = () => options('places', [...new Set(db.parts.flatMap(p => p.places.map(x => x.place)))].sort());
+const places = () => options('places', [...new Set(live().flatMap(p => p.places.map(x => x.place)))].sort());
 const buttons = text => `<p class="err" id="err" role="alert"></p><div class="acts"><button class="main">${text}</button><button type="button" data-act="close">取消</button></div>`;
-// 勾選產品編號，數量等於勾選的個數；on 是預先勾選的編號
-const codeBox = (codes, on) => `<div class="codes">${codes.map((c, i) => `<label><input type="checkbox" name="code" id="f-code-${i}" value="${esc(c)}" ${on?.includes(c) ? 'checked' : ''}>${esc(c)}</label>`).join('')}</div>`;
+// 勾選產品編號，數量等於勾選的個數；on 是預先勾選的編號，n 是第一個欄位的序號，at 是第幾個位置
+const codeBox = (codes, on, n = 0, at = 0) => `<div class="codes">${codes.map((c, i) => `<label><input type="checkbox" name="code" id="f-code-${n + i}" data-at="${at}" value="${esc(c)}" ${on?.includes(c) ? 'checked' : ''}>${esc(c)}</label>`).join('')}</div>`;
 const codePick = (title, codes, on) => `<div><strong>${title}</strong> <small>已選 <span id="code-n">${on ? on.length : 0}</span> 個</small><div id="code-list">${codeBox(codes, on)}</div></div>`;
 const pickedCodes = () => [...$('dlg-body').querySelectorAll('[name=code]:checked')].map(x => x.value);
 const splitCodes = text => text.split(/[\n,，、;；]+/).map(x => x.trim()).filter(Boolean);
@@ -448,8 +564,11 @@ function drawPhotos(i) {
     <div class="acts"><label class="upload">${formPlaces[i].photos.length ? '再加照片' : '拍照或選擇照片'}<input type="file" id="f-photo-${i}" data-i="${i}" accept="image/*" multiple></label>
     <button type="button" data-act="fake" data-i="${i}">加入示意照片（測試用）</button></div>`;
 }
+const reading = new Map(); // 還在處理照片的欄位
 async function readPhotos(i, files) {
   const set = formPlaces[i];
+  reading.set(set, (reading.get(set) || 0) + 1);
+  wrong('');
   let bad = 0;
   for (const file of files) {
     const url = URL.createObjectURL(file);
@@ -463,12 +582,14 @@ async function readPhotos(i, files) {
       const g = c.getContext('2d');
       g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
       g.drawImage(img, 0, 0, c.width, c.height);
-      set.photos.push(c.toDataURL('image/jpeg', .7));
+      set.photos.push(await keepPhoto(c.toDataURL('image/jpeg', .7)));
     } catch { bad++; }
     URL.revokeObjectURL(url);
   }
   const at = formPlaces.indexOf(set); // 讀取期間表單可能已關閉，或位置已移除
-  if (at < 0) return;
+  reading.get(set) > 1 ? reading.set(set, reading.get(set) - 1) : reading.delete(set);
+  if (at < 0 || !formSubmit || !$('photos-' + at)) return;
+  dirty = true;
   drawPhotos(at);
   wrong(bad ? `有 ${bad} 張照片無法讀取，請改用 JPG 或 PNG。` : '');
 }
@@ -479,7 +600,7 @@ function drawPlaces() {
     ${formCoded ? `<label><span>在庫的產品編號 <small>一行一個，共 <span id="codes-n-${i}">${splitCodes(x.text).length}</span> 個</small></span><textarea id="f-codes-${i}" rows="4" data-i="${i}" data-k="text" placeholder="例如&#10;SM400-001&#10;SM400-002">${esc(x.text)}</textarea></label>`
       : field('qty-' + i, '在庫數量', x.qty, `type="number" min="0" step="1" data-i="${i}" data-k="qty"`, 'half')}
     <div class="photos" id="photos-${i}"></div>
-    ${formPlaces.length > 1 ? `<div><button type="button" class="danger" data-act="unplace" data-i="${i}">移除這個位置</button></div>` : ''}</fieldset>`).join('');
+    ${x.out ? '<small>還有從這裡借出或待交付的，處理完才能移除這個位置。</small>' : formPlaces.length > 1 ? `<div><button type="button" class="danger" data-act="unplace" data-i="${i}">移除這個位置</button></div>` : ''}</fieldset>`).join('');
   formPlaces.forEach((_, i) => drawPhotos(i));
 }
 function drawAcc() {
@@ -488,12 +609,15 @@ function drawAcc() {
     ${a.out ? `<small>另有 ${a.out} 個借出中或待交付，歸還前不能改名或移除。</small>` : `<div><button type="button" class="danger" data-act="unacc" data-i="${i}">移除這個配件</button></div>`}</fieldset>`).join('');
 }
 function partForm(id) {
-  const p = id ? part(id) : null, out = p ? lent(id) + held(id) : 0;
-  backTo = id || null;
-  // old 記住原本的位置名稱，改名時才能同步借出中的紀錄
-  formPlaces = p ? p.places.map(x => ({ ...x, photos: [...x.photos], old: x.place, text: (x.codes || []).join('\n') })) : [{ place: '', qty: 1, photos: [], text: '' }];
+  const p = id ? part(id) : null, out = p ? openLoans(id).length && lent(id) + held(id) : 0;
+  if (id && (!p || p.gone)) return stale();
+  backTo = id ? () => detail(id) : null;
+  // old 記住打開表單時的位置名稱、數量與編號，儲存時才能只套用改過的部分
+  const usedAt = place => openLoans(id).some(l => l.from === place);
+  formPlaces = p ? p.places.map(x => ({ ...x, photos: [...x.photos], old: { ...x, codes: [...(x.codes || [])] }, out: usedAt(x.place), text: (x.codes || []).join('\n') })) : [{ place: '', qty: 1, photos: [], text: '' }];
   formCoded = !!p?.coded;
-  formAcc = (p?.acc || []).map(a => ({ ...a, out: accOut(id, a.name) }));
+  formAcc = (p?.acc || []).map(a => ({ ...a, old: { ...a }, out: accOut(id, a.name) }));
+  const hadPlaces = formPlaces.map(x => x.old), hadAcc = formAcc.map(a => a.old), hadCoded = formCoded, hadOwner = p && { project: p.project || NONE, dept: p.dept || NONE };
   panel(`${top_(p ? '編輯零件' : '新增零件')}<form>
     ${field('name', '零件名稱', p?.name)}
     ${pickField('project', '專案編號', p && (p.project || NONE), db.projects.map(x => [x.code, projectText(x.code)]).sort(), [['project-new', '新的專案編號'], ['project-name', '新的專案名稱']])}${pickField('dept', '歸屬部門', p && (p.dept || NONE), db.depts.map(x => [x, x]), [['dept-new', '新的部門名稱']])}
@@ -508,176 +632,332 @@ function partForm(id) {
   syncPicks();
   formSubmit = d => {
     for (const key of ['project', 'dept']) if (d[key + '-new'] === NONE) return wrong(`「${NONE}」請直接從選單選擇。`, `f-${key}-new`);
+    // 填表期間可能有人改了專案或部門的名稱；自己沒改選的就沿用最新的
+    const latest = p && part(id);
+    if (latest) for (const key of ['project', 'dept']) if (d[key] === hadOwner[key]) d[key] = latest[key] || NONE;
+    if (d.project !== NONE && d.project !== OTHER && !projectExists(d.project)) return wrong('這個專案已在其他視窗改名或刪除，請關閉後重新選擇。', 'f-project');
+    if (d.dept !== NONE && d.dept !== OTHER && !db.depts.includes(d.dept)) return wrong('這個部門已在其他視窗改名或刪除，請關閉後重新選擇。', 'f-dept');
     const project = d.project === NONE ? '' : d.project === OTHER ? d['project-new'].toUpperCase() : d.project;
     const same = d.project === OTHER && db.projects.find(x => sameText(x.code, project));
     if (same) return wrong(`專案「${projectText(same.code)}」已經存在，請直接從選單選擇。`, 'f-project-new');
     // 輸入的部門若已在清單裡，就沿用原本那一筆
     const dept = d.dept === NONE ? '' : d.dept === OTHER ? db.depts.find(x => sameText(x, d['dept-new'])) || d['dept-new'] : d.dept;
     if (!project && !dept) return wrong(`專案編號和歸屬部門不能同時選「${NONE}」。`, 'f-project');
-    const list = formPlaces.map(x => {
-      const codes = formCoded ? splitCodes(x.text) : [];
-      return { ...x, place: x.place.trim(), codes, qty: formCoded ? codes.length : +x.qty };
-    });
-    const seen = new Set(p ? openLoans(id).flatMap(l => l.codes || []).map(c => c.toUpperCase()) : []);
-    for (const [i, x] of list.entries()) for (const c of x.codes) {
-      if (seen.has(c.toUpperCase())) return wrong(`產品編號「${c}」重複了，或已在借出中、待交付。`, 'f-codes-' + i);
-      seen.add(c.toUpperCase());
+    // 填表期間可能有人借出或歸還，所以用「目前數量＋這次改了多少」計算，不直接蓋掉
+    const now = p && part(id), busy = p ? openLoans(id) : [];
+    if (p && (!now || now.gone || !!now.coded !== hadCoded)) return wrong(`${STALE}。`);
+    if (p && formCoded !== hadCoded && busy.length) return wrong('有零件借出中或待交付，不能更改是否使用產品編號。');
+    const list = [];
+    for (const [i, x] of formPlaces.entries()) {
+      const { old, text, out: _, ...rest } = x, place = x.place.trim(), typed = formCoded ? splitCodes(text) : [];
+      const cur = old && spot(now, old.place);
+      if (old && !cur) return wrong(`「${old.place}」已在其他視窗改名或移除，請關閉後重新編輯。`, 'f-place-' + i);
+      const codes = !cur || !hadCoded ? typed : !formCoded ? [] : [...typed.filter(c => !old.codes.includes(c) || cur.codes.includes(c)), ...cur.codes.filter(c => !old.codes.includes(c) && !typed.includes(c))];
+      const qty = formCoded ? codes.length : +x.qty + (cur && !hadCoded ? cur.qty - old.qty : 0);
+      if (qty < 0) return wrong(`填表期間「${place}」有人借走，目前剩 ${cur.qty} 個，請重新確認數量。`, 'f-qty-' + i);
+      list.push({ ...rest, place, codes, qty, old });
+    }
+    for (const x of hadPlaces.filter(x => x && !formPlaces.some(y => y.old === x))) { // 這次移除的位置
+      const cur = spot(now, x.place);
+      if (cur && (cur.qty !== x.qty || busy.some(l => l.from === x.place))) return wrong(`填表期間「${x.place}」有借出或歸還，不能移除，請關閉後重新編輯。`);
+    }
+    if (p) list.push(...now.places.filter(x => !hadPlaces.some(y => y?.place === x.place))); // 填表期間新增的位置
+    const seen = new Set(busy.flatMap(l => l.codes || []).map(c => c.toUpperCase()));
+    const others = new Map(live().filter(x => x.id !== id).flatMap(x => [...codesOf(x), ...openLoans(x.id).flatMap(l => l.codes || [])].map(c => [c.toUpperCase(), x.name])));
+    for (const [i, x] of list.entries()) for (const c of x.codes || []) {
+      const key = c.toUpperCase();
+      if (seen.has(key)) return wrong(`產品編號「${c}」重複了，或已在借出中、待交付。`, 'f-codes-' + i);
+      if (others.has(key) && !hadPlaces.some(y => y?.codes.includes(c))) return wrong(`產品編號「${c}」已經用在「${others.get(key)}」，請確認編號。`, 'f-codes-' + i);
+      seen.add(key);
     }
     const twice = list.findIndex((x, i) => list.findIndex(y => y.place === x.place) < i);
     if (twice >= 0) return wrong(`「${list[twice].place}」重複了，請合併成同一個位置。`, 'f-place-' + twice);
-    const bare = list.findIndex(x => !x.old && !x.photos.length);
+    const bare = formPlaces.findIndex(x => !x.old && !x.photos.length);
     if (bare >= 0) return wrong(`請為位置 ${bare + 1} 附上至少一張照片。`, 'f-photo-' + bare);
-    if (!list.some(x => x.qty) && !out) return wrong(formCoded ? '請至少輸入 1 個產品編號。' : '總數量至少要有 1 個。', formCoded ? 'f-codes-0' : 'f-qty-0');
-    const acc = formAcc.map(a => ({ name: a.name.trim(), qty: +a.qty }));
+    if (!list.some(x => x.qty) && !busy.length) return wrong(formCoded ? '請至少輸入 1 個產品編號。' : '總數量至少要有 1 個。', formCoded ? 'f-codes-0' : 'f-qty-0');
+    const acc = [];
+    for (const [i, a] of formAcc.entries()) {
+      const cur = a.old && now.acc.find(x => x.name === a.old.name), qty = +a.qty + (cur ? cur.qty - a.old.qty : 0);
+      if (qty < 0) return wrong(`填表期間配件「${a.name}」有人借走，目前剩 ${cur.qty} 個，請重新確認數量。`, 'f-acc-qty-' + i);
+      acc.push({ name: a.name.trim(), qty });
+    }
+    const lost = hadAcc.find(a => a && !formAcc.some(b => b.old === a) && accOut(id, a.name));
+    if (lost) return wrong(`填表期間有人借了配件「${lost.name}」，不能移除，請關閉後重新編輯。`);
+    if (p) acc.push(...now.acc.filter(a => !hadAcc.some(b => b?.name === a.name)));
     const again = acc.findIndex((a, i) => acc.findIndex(b => sameText(a.name, b.name)) < i);
     if (again >= 0) return wrong(`配件「${acc[again].name}」重複了，請合併成一筆。`, 'f-acc-name-' + again);
-    const data = { name: d.name, project, dept, acc, coded: formCoded, places: list.map(({ old, text, ...x }) => x) };
+    const moved = p && (list.some(x => x.old && spot(now, x.old.place).qty !== x.old.qty) || hadAcc.some(a => now.acc.find(x => x.name === a.name)?.qty !== a.qty));
+    const data = { name: d.name, project, dept, acc, coded: formCoded, places: list.map(({ old, ...x }) => x) };
     const made = [project && !projectExists(project) && `專案 ${project}`, dept && !db.depts.includes(dept) && `部門「${dept}」`].filter(Boolean);
-    change((p ? '已儲存零件資料' : `已新增「${d.name}」`) + (made.length ? `，並建立${made.join('、')}` : ''), () => {
+    change((p ? '已儲存零件資料' : `已新增「${d.name}」`) + (made.length ? `，並建立${made.join('、')}` : '') + (moved ? '；填表期間有借出或歸還，數量已一併計算' : ''), () => {
       if (project && !projectExists(project)) db.projects.push({ code: project, name: d['project-name'] });
       if (dept && !db.depts.includes(dept)) db.depts.push(dept);
-      if (!p) return db.parts.unshift({ id: backTo = nextId(db.parts, 'P-'), ...data });
-      Object.assign(part(id), data);
-      for (const l of openLoans(id)) l.from = list.find(x => x.old === l.from)?.place || l.from;
+      if (!p) {
+        const made = nextId(db.parts, 'P-');
+        backTo = () => detail(made);
+        return db.parts.unshift({ id: made, ...data });
+      }
+      Object.assign(now, data);
+      const renamed = place => list.find(x => x.old?.place === place)?.place || place;
+      for (const l of openLoans(id)) {
+        l.from = renamed(l.from);
+        if (l.back) l.back.place = renamed(l.back.place);
+        for (const a of [...(l.acc || []), ...(l.back?.acc || [])]) a.name = formAcc.find(x => x.old?.name === a.name)?.name.trim() || a.name;
+      }
     });
     closePanel();
   };
 }
 
-// 借用時勾選要一起借的配件
-const accPick = p => !p.acc.length ? '' : `<div class="places"><strong>配件 <small>選填，要一起借的才勾選</small></strong>${p.acc.map((a, i) => `<div class="acc"><label class="check"><input type="checkbox" id="f-acc-${i}" data-acc="${i}" value="${esc(a.name)}" ${a.qty ? '' : 'disabled'}><span>${esc(a.name)} <small>${a.qty ? `可借 ${a.qty} 個` : '已全數借出'}</small></span></label>
-  <input type="number" id="f-accq-${i}" min="1" max="${a.qty}" step="1" value="1" required disabled aria-label="${esc(a.name)}的數量"></div>`).join('')}</div>`;
+// 借用時勾選要一起借的配件；had 是修改登記時原本借的配件
+const accPick = (p, had = []) => !p.acc.length ? '' : `<div class="places"><strong>配件 <small>選填，要一起借的才勾選</small></strong>${p.acc.map((a, i) => {
+  const on = had.find(x => x.name === a.name && x.qty);
+  return `<div class="acc"><label class="check"><input type="checkbox" id="f-acc-${i}" data-acc="${i}" value="${esc(a.name)}" ${on ? 'checked' : ''} ${a.qty ? '' : 'disabled'}><span>${esc(a.name)} <small>${a.qty ? `可借 ${a.qty} 個` : '已全數借出'}</small></span></label>
+  <input type="number" id="f-accq-${i}" min="1" max="${a.qty}" step="1" value="${on ? on.qty : 1}" required ${on ? '' : 'disabled'} aria-label="${esc(a.name)}的數量"></div>`;
+}).join('')}</div>`;
 const pickedAcc = () => [...$('dlg-body').querySelectorAll('[data-acc]:checked')].map(x => ({ name: x.value, qty: +$('f-accq-' + x.dataset.acc).value }));
-function borrowForm(id, fromDetail) {
-  const pre = !admin && nextBorrow || {}, p = part(id), first = p.places.find(x => x.qty);
-  if (!first) return toast('這個零件已全數借出');
-  backTo = fromDetail ? id : null;
-  panel(`${top_(admin ? '借出零件' : '借用登記表')}${summary(p)}<form>
-    <div class="places" role="radiogroup" aria-label="從哪個位置拿"><strong>從哪個位置拿</strong>${p.places.map((x, i) => `<label class="pick"><input type="radio" name="from" value="${esc(x.place)}" data-id="${id}" data-max="${x.qty}" id="f-from-${i}" ${x === first ? 'checked' : ''} ${x.qty ? '' : 'disabled'}>
-      ${thumb(`${id}|${x.place}`, x.place)}<span>${esc(x.place)}<br><small>可借 ${x.qty} 個</small></span></label>`).join('')}</div>
-    ${p.coded ? codePick('選擇借出的產品編號', first.codes) : field('qty', '借用數量', 1, `type="number" min="1" max="${first.qty}" step="1"`)}
-    ${accPick(p)}
-    ${field('borrower', '借出者', pre.borrower, 'list="people"', 'half')}${field('borrowerUnit', '借出者所屬單位', pre.borrowerUnit, '', 'half')}
+// 每個位置各自選數量或編號；可以同時從多個位置拿
+function takeBox(p, old) {
+  const first = p.places.findIndex(x => x.qty);
+  let n = 0;
+  return p.places.map((x, i) => {
+    const mine = old?.from === x.place, at = n;
+    if (p.coded) n += x.codes.length;
+    return `<div class="take ${x.qty ? '' : 'off'}"><div>${thumb(`${p.id}|${x.place}`, x.place)}<span>${esc(x.place)}<br><small>${x.qty ? `可借 ${x.qty} 個` : '已全數借出'}</small></span>
+      ${p.coded ? '' : `<input type="number" id="f-take-${i}" data-take="${i}" min="0" max="${x.qty}" step="1" value="${old ? mine ? old.qty : 0 : i === first ? 1 : 0}" required ${x.qty ? '' : 'disabled'} aria-label="從${esc(x.place)}借用的數量">`}</div>
+      ${p.coded && x.qty ? codeBox(x.codes, mine ? old.codes : [], at, i) : ''}</div>`;
+  }).join('');
+}
+const taken = p => p.places.map((x, i) => {
+  const codes = p.coded ? [...$('dlg-body').querySelectorAll(`[name=code][data-at="${i}"]:checked`)].map(c => c.value) : [];
+  return { place: x.place, codes, n: p.coded ? codes.length : +$('f-take-' + i).value };
+});
+// 借出、修改登記、修改借出中的紀錄共用這張表單；每個位置存成一筆，屬於同一張單
+function borrowForm(id, loanId) {
+  const old = loanId && loanOf(loanId), snap = JSON.stringify(old);
+  if (loanId && (!old || old.ret || old.back || (!admin && !old.pending))) return stale();
+  // 修改時，先把這筆已拿走的數量算回可借數量
+  const shape = () => {
+    const p = part(id);
+    if (!p || p.gone) return;
+    const x = JSON.parse(JSON.stringify(p));
+    if (old) { putBack(x, old.from, old.qty, [], old.codes); moveAcc(x, old.acc, 1); }
+    return x;
+  };
+  const p = shape(), pre = old || !admin && nextBorrow || {};
+  if (!p) return stale();
+  if (!old && !free(p)) return toast('這個零件已全數借出');
+  const start = old ? old.start : isoDay(), many = p.places.filter(x => x.qty).length > 1;
+  backTo = cameFrom();
+  panel(`${top_(old ? old.pending ? '修改登記' : '修改借出紀錄' : admin ? '借出零件' : '借用登記表')}${summary(p)}<form>
+    <div class="places"><strong>${p.coded ? '選擇借出的產品編號' : '借用數量'} <small>${many ? '可以同時從多個位置拿，' : ''}共 <span id="code-n">${old ? old.qty : p.coded ? 0 : 1}</span> 個</small></strong>${takeBox(p, old)}</div>
+    ${accPick(p, old?.acc)}
+    ${admin && !old && lastLent ? `<div><button type="button" data-act="same-who">沿用上一筆：${esc(withUnit(lastLent.borrower, lastLent.borrowerUnit))}</button></div>` : ''}
+    ${field('borrower', '借出者', pre.borrower, `list="people" ${SHORT}`, 'half')}${field('borrowerUnit', '借出者所屬單位', pre.borrowerUnit, SHORT, 'half')}
     ${lenderFields(pre)}
-    ${field('start', '借出日期', isoDay(), `type="date" max="${isoDay()}" ${admin ? '' : 'readonly'}`, 'half')}${field('due', '預計歸還日期', pre.due || isoDay(7), 'type="date"', 'half')}
-    ${buttons(admin ? '確認借出' : '送出登記')}${people()}</form>`);
+    ${field('start', '借出日期', start, `type="date" max="${isoDay()}" ${admin && !old ? '' : 'readonly'}`, 'half')}${field('due', '預計歸還日期', pre.due || isoDay(7), `type="date" max="${yearAfter(start)}"`, 'half')}
+    ${buttons(old ? '儲存修改' : admin ? '確認借出' : '送出登記')}${people()}</form>`);
   formSubmit = d => {
-    const now = part(id), x = now && spot(now, d.from), codes = p.coded ? pickedCodes() : [], n = p.coded ? codes.length : +d.qty, acc = pickedAcc();
-    if (!admin) d.start = isoDay(); // 借用的人登記時，借出日期就是登記當天
-    if (!n) return wrong('請至少選擇 1 個產品編號。', 'f-code-0');
-    const short = acc.find(a => !(now?.acc.find(x => x.name === a.name)?.qty >= a.qty));
+    const now = shape(), loan = loanId && loanOf(loanId), takes = taken(p).filter(t => t.n), n = takes.reduce((m, t) => m + t.n, 0), acc = pickedAcc();
+    if (!now || JSON.stringify(loan) !== snap) return wrong(`${STALE}。`);
+    if (old) d.start = old.start; else if (!admin) d.start = isoDay(); // 借出日期以登記那天為準
+    const onlyAcc = old && !old.qty && acc.length; // 零件已先還，只剩配件
+    if (!n && !onlyAcc) return p.coded ? wrong('請至少選擇 1 個產品編號。', 'f-code-0') : wrong('借用數量至少要 1 個。', 'f-take-0');
+    const short = acc.find(a => !(now.acc.find(x => x.name === a.name)?.qty >= a.qty));
     if (short) return wrong(`配件「${short.name}」的庫存已變動，請關閉後重新選擇。`);
-    if (!x || x.qty < n || !!now.coded !== !!p.coded || codes.some(c => !x.codes.includes(c))) return wrong(`庫存已變動，「${d.from}」目前剩 ${x ? x.qty : 0} 個，請關閉後重新選擇。`);
-    if (d.due < d.start) return wrong('預計歸還日期不能早於借出日期。', 'f-due');
-    change(`${d.borrower} 借走 ${n} 個「${now.name}」`, () => { // 管理員自己登記就是當場交付，不用再確認
-      x.qty -= n;
-      moveAcc(now, acc, -1);
-      if (p.coded) x.codes = x.codes.filter(c => !codes.includes(c));
-      db.loans.push({ id: nextId(db.loans, 'L-'), partId: id, from: d.from, qty: n, codes, acc, borrower: d.borrower, borrowerUnit: d.borrowerUnit, lender: d.lender, lenderUnit: d.lenderUnit, start: d.start, due: d.due, ret: null, pending: !admin });
+    const bad = takes.find(t => { const x = spot(now, t.place); return !x || x.qty < t.n || t.codes.some(c => !x.codes.includes(c)); });
+    if (bad || !!now.coded !== !!p.coded) return wrong(`庫存已變動${bad ? `，「${bad.place}」目前剩 ${spot(now, bad.place)?.qty || 0} 個` : ''}，請關閉後重新選擇。`);
+    const due = dueError(d.due, d.start, old?.pending || !old ? isoDay() : d.start);
+    if (due) return wrong(due, 'f-due');
+    const who = { borrower: d.borrower, borrowerUnit: d.borrowerUnit, lender: d.lender, lenderUnit: d.lenderUnit, start: d.start, due: d.due };
+    if (old) takes.sort((a, b) => (b.place === old.from) - (a.place === old.from)); // 原紀錄優先留在原本的位置
+    const parts = takes.length ? takes : [{ place: old.from, codes: [], n: 0 }];
+    let main;
+    const saved = change(old ? `已修改 ${d.borrower} 的${old.pending ? '登記' : '借出紀錄'}` : `${d.borrower} 借走 ${n} 個「${now.name}」`, () => { // 管理員自己登記就是當場交付，不用再確認
+      const real = part(id);
+      if (old) { putBack(real, loan.from, loan.qty, [], loan.codes); moveAcc(real, loan.acc, 1); }
+      moveAcc(real, acc, -1);
+      parts.forEach((t, i) => {
+        const x = spot(real, t.place), data = { from: t.place, qty: t.n, codes: t.codes, acc: i ? [] : acc, ...who }; // 配件記在第一筆
+        if (t.n) x.qty -= t.n;
+        if (p.coded && x) x.codes = x.codes.filter(c => !t.codes.includes(c));
+        if (old && !i) Object.assign(main = loan, data);
+        else {
+          const made = { id: nextId(db.loans, 'L-'), partId: id, ...data, ret: null, pending: old ? old.pending : !admin };
+          db.loans.push(made);
+          main ||= made;
+        }
+      });
     }, admin);
-    if (admin) return closePanel();
+    if (admin && !old) lastLent = who;
+    if (admin || old) return closePanel();
     $('toast').hidden = true;
     formSubmit = null;
     lastSent = { borrower: d.borrower, borrowerUnit: d.borrowerUnit, lender: d.lender, lenderUnit: d.lenderUnit, due: d.due };
-    const slip = sameSlip(db.loans.at(-1));
-    panel(`${top_('登記已送出')}<dl><dt>零件</dt><dd><strong>${esc(now.name)}</strong>，${n} 個</dd>${codes.length ? `<dt>產品編號</dt><dd>${esc(codes.join('、'))}</dd>` : ''}${acc.length ? `<dt>配件</dt><dd>${esc(accText(acc))}</dd>` : ''}<dt>拿取位置</dt><dd>${esc(d.from)}</dd><dt>借出者</dt><dd>${esc(withUnit(d.borrower, d.borrowerUnit))}</dd><dt>交付者</dt><dd>${esc(withUnit(d.lender, d.lenderUnit))}</dd>
-      <dt>借出日期範圍</dt><dd>${day(d.start)} 至 ${day(d.due)}</dd></dl><p class="demo"><strong>還沒完成借出。</strong>零件已先為你保留，請找倉儲管理員領取，管理員確認交付後才算借出。</p>${slip.length > 1 ? `<div><strong>同一天的借用單，共 ${slip.length} 項</strong><br>${slip.map(l => esc(part(l.partId).name)).join('、')}</div>` : ''}<p>內容有誤也請找倉儲管理員處理。</p><div class="acts"><button class="main" data-act="again">再登記其他零件</button><button data-act="close">完成</button></div>`);
+    const slip = sameSlip(main), codes = takes.flatMap(t => t.codes);
+    panel(`${top_('登記已送出')}${unsaved(saved)}<dl><dt>零件</dt><dd><strong>${esc(now.name)}</strong>，${n} 個</dd>${codes.length ? `<dt>產品編號</dt><dd>${esc(codes.join('、'))}</dd>` : ''}${acc.length ? `<dt>配件</dt><dd>${esc(accText(acc))}</dd>` : ''}<dt>拿取位置</dt><dd>${takes.map(t => esc(t.place) + (takes.length > 1 ? `：${t.n} 個` : '')).join('<br>')}</dd><dt>借出者</dt><dd>${esc(withUnit(d.borrower, d.borrowerUnit))}</dd><dt>交付者</dt><dd>${esc(withUnit(d.lender, d.lenderUnit))}</dd>
+      <dt>借出日期範圍</dt><dd>${day(d.start)} 至 ${day(d.due)}</dd></dl><p class="demo"><strong>還沒完成借出。</strong>零件已先為你保留，請找倉儲管理員領取，管理員確認交付後才算借出。</p>${slip.length > 1 ? `<div><strong>同一天的借用單，共 ${slip.length} 項</strong><br>${[...new Set(slip.map(l => part(l.partId).name))].map(esc).join('、')}</div>` : ''}<p>領取前要修改或取消，請到「我的借用」輸入姓名。</p><div class="acts"><button class="main" data-act="again">再登記其他零件</button><button data-act="mine">查看我的借用</button><button data-act="close">完成</button></div>`);
   };
 }
 
-function deliverForm(loanId, fromDetail) {
-  const l = db.loans.find(x => x.id === loanId), p = part(l.partId);
-  backTo = fromDetail ? p.id : null;
+function deliverForm(loanId, back = cameFrom()) {
+  const l = loanOf(loanId), snap = JSON.stringify(l);
+  if (!l?.pending) return stale();
+  const p = part(l.partId);
   panel(`${top_('確認交付')}${summary(p)}
     <dl><dt>借出者</dt><dd><strong>${esc(withUnit(l.borrower, l.borrowerUnit))}</strong></dd><dt>數量</dt><dd>${l.qty} 個</dd>${l.codes?.length ? `<dt>產品編號</dt><dd><strong>${esc(l.codes.join('、'))}</strong></dd>` : ''}${accText(l.acc) ? `<dt>配件</dt><dd><strong>${esc(accText(l.acc))}</strong></dd>` : ''}
     <dt>拿取位置</dt><dd><div class="place">${thumb(`${p.id}|${l.from}`, l.from)}<span>${esc(l.from)}</span></div></dd><dt>借出日期</dt><dd>${day(l.start)}（登記日）</dd></dl>
+    <div><button data-act="modify" data-id="${l.id}">修改數量、編號或配件</button></div>
     <form>${lenderFields(l)}
-    ${field('due', '預計歸還日期', l.due < isoDay() ? isoDay() : l.due, 'type="date"')}
+    ${field('due', '預計歸還日期', l.due < isoDay() ? isoDay() : l.due, `type="date" max="${yearAfter(l.start)}"`)}
     <p class="err" id="err" role="alert"></p><div class="acts"><button class="main">確認已交付</button><button type="button" class="danger" data-act="cancel" data-id="${l.id}">退回登記</button><button type="button" data-act="close">取消</button></div>${people()}</form>`);
+  backTo = back;
+  here = () => deliverForm(loanId, back);
   formSubmit = d => {
-    const loan = db.loans.find(x => x.id === loanId);
-    if (!loan?.pending) return wrong('這筆登記已在其他視窗處理，請關閉後重新查看。');
-    if (d.due < loan.start) return wrong('預計歸還日期不能早於借出日期。', 'f-due');
+    const loan = loanOf(loanId);
+    if (JSON.stringify(loan) !== snap) return wrong(`${STALE}。`);
+    const due = dueError(d.due, loan.start, isoDay());
+    if (due) return wrong(due, 'f-due');
     change(`已交付 ${loan.qty} 個「${p.name}」給 ${loan.borrower}`, () => Object.assign(loan, { lender: d.lender, lenderUnit: d.lenderUnit, due: d.due, pending: false }));
     closePanel();
   };
 }
 
+const slipOf = (loanId, ok) => { const l = loanOf(loanId); return l ? sameSlip(l).filter(ok) : []; };
+const slipHead = l => `<dl><dt>借出者</dt><dd><strong>${esc(withUnit(l.borrower, l.borrowerUnit))}</strong></dd><dt>借出日期</dt><dd>${day(l.start)}</dd></dl>`;
+const slipRow = (l, note, more = '') => `<div class="loan"><div><strong>${esc(part(l.partId).name)}</strong> ${amount(l)}<br><small>${note}${codeLine(l)}${accLine(l)}</small></div>${more}</div>`;
 // 同一張單的待交付一次確認；各項保留自己的預計歸還日期
 function deliverAllForm(loanId) {
-  const find = () => { const l = db.loans.find(x => x.id === loanId); return l ? sameSlip(l).filter(x => x.pending) : []; };
-  const list = find(), l = list[0], ids = list.map(x => x.id).join();
-  backTo = null;
-  panel(`${top_('全部確認交付')}<dl><dt>借出者</dt><dd><strong>${esc(withUnit(l.borrower, l.borrowerUnit))}</strong></dd><dt>借出日期</dt><dd>${day(l.start)}（登記日）</dd></dl>
-    <div>${list.map(x => `<div class="loan"><div><strong>${esc(part(x.partId).name)}</strong> ${amount(x)}<br><small>取自 ${esc(x.from)}・預計 ${day(x.due)} 歸還${codeLine(x)}${accLine(x)}</small></div></div>`).join('')}</div>
+  const find = () => slipOf(loanId, x => x.pending), list = find(), l = list[0], snap = JSON.stringify(list);
+  if (!l) return stale();
+  panel(`${top_('全部確認交付')}${slipHead(l)}
+    <div>${list.map(x => slipRow(x, `取自 ${esc(x.from)}・預計 ${day(x.due)} 歸還`, `<div class="acts"><button data-act="modify" data-id="${x.id}">修改</button></div>`)).join('')}</div>
     <form>${lenderFields(l)}${buttons(`確認已交付 ${list.length} 項`)}</form>`);
+  backTo = null;
+  here = () => slipOf(l.id, x => x.pending).length ? deliverAllForm(l.id) : shut();
   formSubmit = d => {
     const now = find();
-    if (now.map(x => x.id).join() !== ids) return wrong('這張單已在其他視窗更新，請關閉後重新查看。');
-    if (now.some(x => x.due < isoDay())) return wrong('有零件的預計歸還日期已經過了，請改用單項的「確認交付」修改日期。');
+    if (JSON.stringify(now) !== snap) return wrong(`${STALE}。`);
+    if (now.some(x => x.due < isoDay())) return wrong('有零件的預計歸還日期已經過了，請先按那一項的「修改」更新日期。');
     change(`已交付 ${now.length} 項給 ${l.borrower}`, () => now.forEach(x => Object.assign(x, { lender: d.lender, lenderUnit: d.lenderUnit, pending: false })));
     closePanel();
   };
 }
 
+// 歸還入庫：b 是這次實際歸還的內容。沒還完的留在原本那筆，已還的另存一筆；傳回還沒還的文字
+function settle(loan, b) {
+  const p = part(loan.partId), codes = b.codes || [], acc = b.acc || [], left = loan.qty - b.qty;
+  const accLeft = (loan.acc || []).map(a => ({ name: a.name, qty: a.qty - (acc.find(x => x.name === a.name)?.qty || 0) })).filter(a => a.qty > 0);
+  const ret = { receiver: b.receiver, place: b.place, date: b.date, photos: [...(b.photos || [])] };
+  delete loan.back;
+  if (left || accLeft.length) {
+    loan.qty = left;
+    loan.codes = (loan.codes || []).filter(c => !codes.includes(c));
+    db.loans.push({ ...loan, id: nextId(db.loans, 'L-'), qty: b.qty, codes, acc, ret });
+    loan.acc = accLeft;
+  } else loan.ret = ret;
+  putBack(p, b.place, b.qty, [...ret.photos], codes);
+  moveAcc(p, acc, 1);
+  return [left && `${left} 個`, accText(accLeft)].filter(Boolean).join('、');
+}
+const HANDOVER = '<p class="demo"><strong>還沒完成歸還。</strong>請把零件交給倉儲管理員，管理員確認後數量才會更新，在那之前仍算借出中。</p>';
+const receiverField = value => admin ? field('receiver', '歸還接收人', value || '', `list="people" ${SHORT}`) : field('receiver', '歸還接收人 <small>選填，也可以由管理員確認時填</small>', '', SHORT).replace(' required', '');
+// 歸還地點：放回原處或其他地點。same 是原處的說明，gone 代表原處已經不存在
+const placePick = (same, other, gone, pic = '') => `<div class="places" role="radiogroup" aria-label="歸還地點"><strong>歸還地點</strong>
+    <label class="pick"><input type="radio" name="back" value="same" id="f-back-same" ${gone ? 'disabled' : other ? '' : 'checked'}>${pic}<span>放回原處<br><small>${same}${gone ? '（這個位置已移除，請選其他地點）' : ''}</small></span></label>
+    <label class="pick"><input type="radio" name="back" value="other" id="f-back-other" ${other || gone ? 'checked' : ''}><span>放到其他地點</span></label></div>
+  <div id="other-place" ${other || gone ? '' : 'hidden'}>${field('place', '其他地點', other || '', `list="places" maxlength="40" ${other || gone ? '' : 'disabled'}`)}</div>
+  <p class="demo" id="new-place" hidden>這是新的地點，會加到零件的所在位置。</p>`;
+function placeEvents(parts) {
+  const hint = () => { const v = $('f-place').value.trim(); $('new-place').hidden = !$('f-back-other').checked || !v || parts.every(p => spot(p, v)); };
+  $('f-place').oninput = hint;
+  hint();
+  $('f-back-same').onchange = $('f-back-other').onchange = () => {
+    const other = $('f-back-other').checked;
+    $('other-place').hidden = $('f-place').disabled = !other;
+    hint();
+    if (other) $('f-place').focus();
+  };
+}
+
 // 借用的人只能登記歸還（存成 back，數量不變）；管理員確認或直接歸還時才更新數量
-function returnForm(loanId, fromDetail) {
-  const l = db.loans.find(x => x.id === loanId), p = part(l.partId);
+function returnForm(loanId) {
+  const l = loanOf(loanId), snap = JSON.stringify(l);
+  if (!l || l.ret || l.pending) return stale();
   if (!admin && l.back) return toast('這筆已登記歸還，請找倉儲管理員確認');
-  const lentAcc = (l.acc || []).filter(a => a.qty);
-  const back = l.back, other = back && back.place !== l.from;
-  backTo = fromDetail ? p.id : null;
+  const p = part(l.partId), lentAcc = (l.acc || []).filter(a => a.qty);
+  const back = l.back, other = back && back.place !== l.from ? back.place : '';
+  backTo = cameFrom();
   formPlaces = [{ photos: [...(back?.photos || [])] }];
   panel(`${top_(!admin ? '登記歸還' : back ? '確認歸還' : '歸還零件')}${summary(p)}
     ${back ? '<p class="demo">借用的人已登記歸還。請核對實物，內容不對可以直接修改，確認後數量才會更新。</p>' : ''}
     <dl><dt>借出者</dt><dd>${esc(withUnit(l.borrower, l.borrowerUnit))}</dd><dt>借出數量</dt><dd>${amount(l)}</dd>${accText(l.acc) ? `<dt>借出配件</dt><dd>${esc(accText(l.acc))}</dd>` : ''}<dt>交付者</dt><dd>${esc(withUnit(l.lender, l.lenderUnit))}</dd><dt>拿取位置</dt><dd>${esc(l.from)}</dd><dt>借出日期範圍</dt><dd>${day(l.start)} 至 ${day(l.due)} ${badge(loanStatus(l))}</dd></dl>
     <form>${!l.qty ? '' : p.coded ? codePick('歸還的產品編號', l.codes, back ? back.codes : l.codes) : field('qty', `歸還數量 ${l.qty > 1 ? '<small>可分批歸還</small>' : ''}`, back ? back.qty : l.qty, `type="number" min="${lentAcc.length ? 0 : 1}" max="${l.qty}" step="1"`, 'half')}
     ${lentAcc.length ? `<div class="places"><strong>歸還的配件 <small>沒有一起還的填 0</small></strong>${lentAcc.map((a, i) => `<div class="acc"><label for="f-racc-${i}">${esc(a.name)} <small>借了 ${a.qty} 個</small></label><input type="number" id="f-racc-${i}" min="0" max="${a.qty}" step="1" value="${back ? back.acc?.find(b => b.name === a.name)?.qty || 0 : a.qty}" required></div>`).join('')}</div>` : ''}
-    ${field('date', '歸還日期', back ? back.date : isoDay(), `type="date" min="${l.start}" max="${isoDay()}"`, p.coded || !l.qty || lentAcc.length ? '' : 'half')}
-    ${admin ? field('receiver', '歸還接收人', back?.receiver || '', 'list="people"') : field('receiver', '歸還接收人 <small>選填，也可以由管理員確認時填</small>').replace(' required', '')}
-    <div class="places" role="radiogroup" aria-label="歸還地點"><strong>歸還地點</strong>
-      <label class="pick"><input type="radio" name="back" value="same" id="f-back-same" ${other ? '' : 'checked'}>${thumb(`${p.id}|${l.from}`, l.from)}<span>放回原處<br><small>${esc(l.from)}</small></span></label>
-      <label class="pick"><input type="radio" name="back" value="other" id="f-back-other" ${other ? 'checked' : ''}><span>放到其他地點</span></label></div>
-    <div id="other-place" ${other ? '' : 'hidden'}>${field('place', '其他地點', other ? back.place : '', `list="places" ${other ? '' : 'disabled'}`)}</div>
-    <p class="demo" id="new-place" hidden>這是新的地點，會加到這個零件的所在位置。</p>
+    ${field('date', '歸還日期', back ? back.date : isoDay(), `type="date" min="${l.start}" max="${isoDay()}" ${admin ? '' : 'readonly'}`, p.coded || !l.qty || lentAcc.length ? '' : 'half')}
+    ${receiverField(back?.receiver)}
+    ${placePick(esc(l.from), other, !spot(p, l.from), thumb(`${p.id}|${l.from}`, l.from))}
     <div><strong>歸還地點照片</strong> <small>選填，可多張</small><div class="photos" id="photos-0" style="margin-top:6px"></div></div>${buttons(admin ? '確認歸還' : '送出歸還登記')}${back ? `<button type="button" class="danger" data-act="unback" data-id="${l.id}">退回歸還登記</button>` : ''}${people()}${places()}</form>`);
   drawPhotos(0);
-  const hint = () => { $('new-place').hidden = !$('f-place').value.trim() || !!spot(p, $('f-place').value.trim()); };
-  $('f-place').oninput = hint;
-  if (other) hint();
-  $('f-back-same').onchange = $('f-back-other').onchange = () => {
-    const other = $('f-back-other').checked;
-    $('other-place').hidden = $('f-place').disabled = !other;
-    if (other) { hint(); $('f-place').focus(); } else $('new-place').hidden = true;
-  };
+  placeEvents([p]);
   formSubmit = d => {
-    const loan = db.loans.find(x => x.id === loanId), codes = p.coded ? pickedCodes() : [], n = p.coded ? codes.length : +d.qty || 0, photos = formPlaces[0].photos;
+    const loan = loanOf(loanId), codes = p.coded ? pickedCodes() : [], qty = p.coded ? codes.length : +d.qty || 0;
     const acc = lentAcc.map((a, i) => ({ name: a.name, qty: +$('f-racc-' + i).value })).filter(a => a.qty);
-    const accLeft = (now => now.map(a => ({ name: a.name, qty: a.qty - (acc.find(b => b.name === a.name)?.qty || 0) })).filter(a => a.qty))(loan?.acc || []);
-    const place = d.back === 'same' ? l.from : d.place;
-    if (!n && !acc.length) return wrong(lentAcc.length ? '請至少歸還 1 個零件或配件。' : '請至少選擇 1 個要歸還的產品編號。', 'f-code-0');
-    if (!loan || loan.ret || !loan.back !== !back || loan.qty < n || codes.some(c => !loan.codes.includes(c)) || accLeft.some(a => a.qty < 0) || acc.some(a => !loan.acc.some(b => b.name === a.name))) return wrong('這筆紀錄已在其他視窗更新，請關閉後重新操作。');
+    if (!qty && !acc.length) return wrong(lentAcc.length ? '請至少歸還 1 個零件或配件。' : '請至少選擇 1 個要歸還的產品編號。', 'f-code-0');
+    if (JSON.stringify(loan) !== snap) return wrong(`${STALE}。`);
+    const b = { receiver: d.receiver, place: d.back === 'same' ? l.from : d.place, date: admin ? d.date : isoDay(), photos: formPlaces[0].photos, qty, codes, acc };
     if (!admin) {
-      change('', () => { loan.back = { receiver: d.receiver, place, date: d.date, photos, qty: n, codes, acc }; }, false);
+      const saved = change('', () => { loan.back = b; }, false);
       $('toast').hidden = true;
       formSubmit = null;
-      return panel(`${top_('歸還已登記')}<dl><dt>零件</dt><dd><strong>${esc(p.name)}</strong>${n ? `，${n} 個` : ''}</dd>${acc.length ? `<dt>配件</dt><dd>${esc(accText(acc))}</dd>` : ''}${accLeft.length ? `<dt>還沒還的配件</dt><dd>${esc(accText(accLeft))}</dd>` : ''}${codes.length ? `<dt>產品編號</dt><dd>${esc(codes.join('、'))}</dd>` : ''}<dt>借出者</dt><dd>${esc(withUnit(loan.borrower, loan.borrowerUnit))}</dd>${d.receiver ? `<dt>歸還接收人</dt><dd>${esc(d.receiver)}</dd>` : ''}<dt>歸還地點</dt><dd>${esc(place)}</dd><dt>歸還日期</dt><dd>${day(d.date)}</dd></dl>
-        <p class="demo"><strong>還沒完成歸還。</strong>請把零件交給倉儲管理員，管理員確認後數量才會更新，在那之前仍算借出中。</p><div class="acts"><button class="main" data-act="close">完成</button></div>`);
+      const accLeft = lentAcc.map(a => ({ name: a.name, qty: a.qty - (acc.find(x => x.name === a.name)?.qty || 0) }));
+      return panel(`${top_('歸還已登記')}${unsaved(saved)}<dl><dt>零件</dt><dd><strong>${esc(p.name)}</strong>${qty ? `，${qty} 個` : ''}</dd>${acc.length ? `<dt>配件</dt><dd>${esc(accText(acc))}</dd>` : ''}${accText(accLeft) ? `<dt>還沒還的配件</dt><dd>${esc(accText(accLeft))}</dd>` : ''}${codes.length ? `<dt>產品編號</dt><dd>${esc(codes.join('、'))}</dd>` : ''}<dt>借出者</dt><dd>${esc(withUnit(loan.borrower, loan.borrowerUnit))}</dd>${d.receiver ? `<dt>歸還接收人</dt><dd>${esc(d.receiver)}</dd>` : ''}<dt>歸還地點</dt><dd>${esc(b.place)}</dd><dt>歸還日期</dt><dd>${day(b.date)}</dd></dl>
+        ${HANDOVER}<div class="acts"><button class="main" data-act="close">完成</button></div>`);
     }
-    const left = loan.qty - n;
+    const left = JSON.parse(snap).qty - qty, accLeft = lentAcc.map(a => ({ name: a.name, qty: a.qty - (acc.find(x => x.name === a.name)?.qty || 0) }));
     const rest = [left && `${left} 個`, accText(accLeft)].filter(Boolean).join('、');
-    change(rest ? `已歸還 ${backText({ qty: n, acc })}，還有 ${rest}借出中` : `「${p.name}」已歸還`, () => {
-      delete loan.back;
-      const ret = { receiver: d.receiver, place, date: d.date, photos };
-      if (rest) {
-        loan.qty = left;
-        loan.codes = (loan.codes || []).filter(c => !codes.includes(c));
-        db.loans.push({ ...loan, id: nextId(db.loans, 'L-'), qty: n, codes, acc, ret });
-        loan.acc = accLeft;
-      } else loan.ret = ret;
-      putBack(part(loan.partId), place, n, [...photos], codes);
-      moveAcc(part(loan.partId), acc, 1);
-    });
+    change(rest ? `已歸還 ${backText(b)}，還有 ${rest}借出中` : `「${p.name}」已歸還`, () => { settle(loan, b); });
+    closePanel();
+  };
+}
+// 整張單一次歸還，每一項都是全部還完
+function returnAllForm(loanId) {
+  const find = () => slipOf(loanId, canReturn), list = find(), l = list[0], snap = JSON.stringify(list);
+  if (!l) return stale();
+  const parts = list.map(x => part(x.partId)), gone = list.some((x, i) => !spot(parts[i], x.from));
+  backTo = null;
+  panel(`${top_(admin ? '整張歸還' : '整張登記歸還')}${slipHead(l)}
+    <div>${list.map(x => slipRow(x, `取自 ${esc(x.from)}`)).join('')}</div>
+    <p class="demo">每一項都會算全部歸還。只還一部分或要附照片，請改用單項歸還。</p>
+    <form>${field('date', '歸還日期', isoDay(), `type="date" min="${l.start}" max="${isoDay()}" ${admin ? '' : 'readonly'}`)}${receiverField()}
+    ${placePick('每一項各自放回拿取的位置', '', gone)}${buttons(admin ? `確認歸還 ${list.length} 項` : `送出 ${list.length} 項歸還登記`)}${people()}${places()}</form>`);
+  placeEvents(parts);
+  formSubmit = d => {
+    const now = find(), date = admin ? d.date : isoDay();
+    if (JSON.stringify(now) !== snap) return wrong(`${STALE}。`);
+    const all = x => ({ receiver: d.receiver, place: d.back === 'same' ? x.from : d.place, date, photos: [], qty: x.qty, codes: [...(x.codes || [])], acc: (x.acc || []).filter(a => a.qty).map(a => ({ ...a })) });
+    if (admin) {
+      change(`${l.borrower} 已歸還 ${now.length} 項`, () => { now.forEach(x => settle(x, all(x))); });
+      return closePanel();
+    }
+    const saved = change('', () => { now.forEach(x => { x.back = all(x); }); }, false);
+    $('toast').hidden = true;
+    formSubmit = null;
+    panel(`${top_('歸還已登記')}${unsaved(saved)}${slipHead(l)}<div>${now.map(x => slipRow(x, `放到 ${esc(x.back.place)}`)).join('')}</div>${HANDOVER}<div class="acts"><button class="main" data-act="close">完成</button></div>`);
+  };
+}
+// 同一張單已登記的歸還一次確認，各項照登記的內容入庫
+function confirmAllForm(loanId) {
+  const find = () => slipOf(loanId, x => x.back), list = find(), l = list[0], snap = JSON.stringify(list);
+  if (!l) return stale();
+  backTo = null;
+  panel(`${top_('全部確認歸還')}${slipHead(l)}<p class="demo">請核對實物。有一項內容不對，請關閉後用那一項的「確認歸還」修改。</p>
+    <div>${list.map(x => slipRow({ ...x, qty: x.back.qty, codes: x.back.codes, acc: x.back.acc }, `${day(x.back.date)} 登記歸還，放到 ${esc(x.back.place)}${x.back.qty < x.qty ? `，還有 ${x.qty - x.back.qty} 個沒還` : ''}`)).join('')}</div>
+    <form>${receiverField(list.find(x => x.back.receiver)?.back.receiver)}${buttons(`確認歸還 ${list.length} 項`)}${people()}</form>`);
+  formSubmit = d => {
+    const now = find();
+    if (JSON.stringify(now) !== snap) return wrong(`${STALE}。`);
+    change(`已確認 ${l.borrower} 歸還 ${now.length} 項`, () => { now.forEach(x => settle(x, { ...x.back, receiver: d.receiver })); });
     closePanel();
   };
 }
@@ -685,7 +965,7 @@ function returnForm(loanId, fromDetail) {
 function loginForm(next = 'manage') {
   backTo = null;
   const demo = adminOf(DEMO_ADMIN.account)?.password === DEMO_ADMIN.password; // 改過密碼就不再提示
-  panel(`${top_('管理員登入')}<form>${field('account', '帳號')}${field('password', '密碼', '', 'type="password"')}
+  panel(`${top_('管理員登入')}<form data-free>${field('account', '帳號')}${field('password', '密碼', '', 'type="password"')}
     ${demo ? `<p class="demo">測試帳號 <strong>${DEMO_ADMIN.account}</strong>，密碼 <strong>${DEMO_ADMIN.password}</strong></p>` : ''}${buttons('登入')}</form>`);
   formSubmit = d => {
     const who = adminOf(d.account);
@@ -696,12 +976,13 @@ function loginForm(next = 'manage') {
 }
 function setAdmin(account) {
   me = account;
-  nextBorrow = lastSent = null;
+  nextBorrow = lastSent = lastLent = null;
   admin = !!account;
   sessionStorage.setItem('warehouse-admin', account);
   undoData = null;
   $('toast').hidden = true;
-  closePanel();
+  $('back-q').value = '';
+  shut();
   render();
 }
 
@@ -723,7 +1004,7 @@ function toast(text, undo) {
   t.hidden = false;
   placeToast();
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, 7000);
+  toastTimer = setTimeout(() => { t.hidden = true; }, undo ? 15000 : 7000);
 }
 const placeToast = () => ($('dlg').open ? $('dlg') : document.body).append($('toast'));
 
@@ -736,20 +1017,33 @@ const actions = {
   detail: b => detail(b.dataset.id),
   add: () => partForm(),
   edit: b => partForm(b.dataset.id),
-  borrow: b => borrowForm(b.dataset.id, $('dlg').open),
+  borrow: b => borrowForm(b.dataset.id),
+  modify: b => {
+    const l = loanOf(b.dataset.id);
+    if (!l) return stale();
+    if (keepText()) borrowForm(l.partId, l.id);
+  },
+  'same-who': () => { for (const k of ['borrower', 'borrowerUnit', 'lender', 'lenderUnit', 'due']) $('f-' + k).value = lastLent[k]; dirty = true; },
+  mine: () => { $('back-q').value = lastSent.borrower; nextBorrow = null; shut(); location.hash = 'back'; }, // 換頁時會重畫
+  'return-all': b => returnAllForm(b.dataset.id),
+  'confirm-all': b => confirmAllForm(b.dataset.id),
   'deliver-all': b => deliverAllForm(b.dataset.id),
   again: () => { nextBorrow = lastSent; closePanel(); render(); },
   fresh: () => { nextBorrow = null; render(); },
   acc: () => { formAcc.push({ name: '', qty: 1, out: 0 }); drawAcc(); $('f-acc-name-' + (formAcc.length - 1)).focus(); },
-  unacc: b => { formAcc.splice(+b.dataset.i, 1); drawAcc(); },
-  deliver: b => deliverForm(b.dataset.id, $('dlg').open),
-  return: b => returnForm(b.dataset.id, $('dlg').open),
-  close: closePanel,
+  unacc: b => { dirty = true; formAcc.splice(+b.dataset.i, 1); drawAcc(); },
+  deliver: b => deliverForm(b.dataset.id),
+  return: b => returnForm(b.dataset.id),
+  close: () => {
+    if (!keepText()) return;
+    if (!admin && !formSubmit && nextBorrow) { nextBorrow = null; render(); } // 按「完成」就結束這個人的連續登記
+    closePanel();
+  },
   'project-add': () => projectForm(),
   'project-edit': b => projectForm(b.dataset.id),
   'project-parts': b => { ui.project = b.dataset.id; ui.dept = ''; $('project-q').value = $('find-q').value = ''; location.hash = 'find'; },
   'project-delete': b => {
-    const code = b.dataset.id, n = db.parts.filter(p => p.project === code).length;
+    const code = b.dataset.id, n = live().filter(p => p.project === code).length;
     if (n) return toast(`${code} 還有 ${n} 項零件，請先把零件改到其他專案或「${NONE}」`);
     change(`已刪除專案 ${code}`, () => { db.projects = db.projects.filter(x => x.code !== code); });
   },
@@ -757,7 +1051,7 @@ const actions = {
   'dept-edit': b => deptForm(b.dataset.id),
   'dept-parts': b => { ui.dept = b.dataset.id; ui.project = ''; $('project-q').value = $('find-q').value = ''; location.hash = 'find'; },
   'dept-delete': b => {
-    const name = b.dataset.id, n = db.parts.filter(p => p.dept === name).length;
+    const name = b.dataset.id, n = live().filter(p => p.dept === name).length;
     if (n) return toast(`${name}還有 ${n} 項零件，請先把零件改到其他部門或「${NONE}」`);
     change(`已刪除部門「${name}」`, () => { db.depts = db.depts.filter(x => x !== name); });
   },
@@ -771,52 +1065,68 @@ const actions = {
   login: () => loginForm(),
   logout: () => { history.replaceState(null, '', '#find'); setAdmin(''); }, // 先離開管理頁，才不會又跳出登入視窗
   place: () => { formPlaces.push({ place: '', qty: 1, photos: [], text: '' }); drawPlaces(); $('f-place-' + (formPlaces.length - 1)).focus(); },
-  unplace: b => { formPlaces.splice(+b.dataset.i, 1); drawPlaces(); },
-  unphoto: b => { formPlaces[+b.dataset.i].photos.splice(+b.dataset.n, 1); drawPhotos(+b.dataset.i); },
+  unplace: b => { dirty = true; formPlaces.splice(+b.dataset.i, 1); drawPlaces(); },
+  unphoto: b => { dirty = true; formPlaces[+b.dataset.i].photos.splice(+b.dataset.n, 1); drawPhotos(+b.dataset.i); },
   fake: b => {
     const i = +b.dataset.i;
+    dirty = true;
     formPlaces[i].photos.push({ kind: 'box', label: ($('f-place-' + i) || $('f-place')).value.trim() || '示意照片' });
     drawPhotos(i); wrong('');
   },
   cancel: b => {
-    const l = db.loans.find(x => x.id === b.dataset.id);
-    if (!l) return toast('這筆登記已在其他視窗處理');
-    const open = $('dlg').open;
-    change(`已${!l.pending ? '取消' : open ? '退回' : '刪除'} ${l.borrower} 的登記，數量放回 ${l.from}`, () => {
+    const find = () => { const x = loanOf(b.dataset.id); return x && !x.ret && (admin || x.pending) ? x : null; };
+    let l = find();
+    if (!l) return stale();
+    if (!admin) {
+      if (!sure(`確定要取消「${part(l.partId).name}」的登記嗎？`)) return;
+      l = find();
+      if (!l) return stale();
+    }
+    change(admin ? `已${l.pending ? '刪除' : '取消'} ${l.borrower} 的登記，數量放回 ${l.from}` : '已取消登記', () => {
       putBack(part(l.partId), l.from, l.qty, [], l.codes);
       moveAcc(part(l.partId), l.acc, 1);
       db.loans = db.loans.filter(x => x !== l);
-    });
-    if (open) detail(l.partId);
+    }, admin);
+    if ($('dlg').open) formSubmit ? closePanel() : here?.();
   },
   // 退回後這筆仍是借出中，借用的人可以重新登記
   unback: b => {
-    const l = db.loans.find(x => x.id === b.dataset.id);
-    if (!l?.back) return toast('這筆登記已在其他視窗處理');
-    change(`已退回 ${l.borrower} 的歸還登記，仍算借出中`, () => { delete l.back; });
-    detail(l.partId);
+    let l = loanOf(b.dataset.id);
+    if (!l?.back) return stale();
+    if (!admin) {
+      if (!sure(`確定要取消「${part(l.partId).name}」的歸還登記嗎？`)) return;
+      l = loanOf(b.dataset.id);
+      if (!l?.back) return stale();
+    }
+    change(admin ? `已退回 ${l.borrower} 的歸還登記，仍算借出中` : '已取消歸還登記，仍算借出中', () => { delete l.back; }, admin);
+    if ($('dlg').open) formSubmit ? closePanel() : here?.();
   },
   delete: b => {
     const p = part(b.dataset.id);
+    if (!p || p.gone) return stale();
     if (openLoans(p.id).length) return toast('還有借出中或待交付的數量，處理完才能刪除');
-    $('dlg').close();
-    change(`已刪除「${p.name}」與其借還紀錄`, () => {
-      db.parts = db.parts.filter(x => x !== p);
-      db.loans = db.loans.filter(l => l.partId !== p.id);
+    const kept = db.loans.some(l => l.partId === p.id);
+    shut();
+    change(`已刪除「${p.name}」${kept ? '，借還紀錄仍保留' : ''}`, () => {
+      if (kept) p.gone = true; else db.parts = db.parts.filter(x => x !== p);
     });
   },
-  reset: () => change('已還原範例資料', () => { db = { ...sampleData(), admins: db.admins }; }), // 管理員帳號保留
+  reset: () => { // 管理員帳號保留
+    if (sure('確定要還原範例資料嗎？目前的零件、專案、部門和借還紀錄都會被清掉。')) change('已還原範例資料', () => { db = { ...sampleData(), admins: db.admins }; });
+  },
   undo: () => {
-    if (!undoData) return;
+    if (!undoData || !keepText() || !undoData) return;
     db = JSON.parse(undoData);
     undoData = null;
-    save(); render();
-    backTo = formSubmit = null;
-    if ($('dlg').open) $('dlg').close();
+    save();
+    shut();
+    render();
     toast('已復原');
   },
   zoom: b => {
-    gallery = { list: photosOf(b.dataset.ref), at: +b.dataset.at, text: b.dataset.text };
+    const list = photosOf(b.dataset.ref);
+    if (!list.length) return toast('這張照片已在其他視窗更新，請重新查看');
+    gallery = { list, at: +b.dataset.at, text: b.dataset.text };
     showPhoto(0);
     $('zoom').showModal();
   },
@@ -825,23 +1135,27 @@ const actions = {
   unzoom: () => $('zoom').close(),
 };
 // 沒登入時只允許這些操作。這只是介面上的限制，正式版必須由後台檢查權限。
-const PUBLIC = ['group', 'everything', 'borrow', 'return', 'again', 'fresh', 'fake', 'unphoto', 'close', 'login', 'zoom', 'unzoom', 'prev', 'next'];
+const PUBLIC = ['group', 'everything', 'borrow', 'modify', 'cancel', 'return', 'return-all', 'unback', 'mine', 'again', 'fresh', 'fake', 'unphoto', 'close', 'login', 'zoom', 'unzoom', 'prev', 'next'];
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]');
   if (b) {
+    if (e.detail > 1 && b.closest('#dlg') && Date.now() - panelAt < 500) return e.preventDefault(); // 連按兩下時，第二下不要點到剛換上的畫面
     if (b.closest('label')) e.preventDefault(); // 點照片放大時不要切換選項
+    sync();
     if (admin || PUBLIC.includes(b.dataset.act)) actions[b.dataset.act](b);
     return;
   }
   if (e.target === $('zoom')) $('zoom').close();
-  if (e.target === $('dlg') && !formSubmit) $('dlg').close(); // 填表中點背景不關閉，避免誤觸遺失內容
+  if (e.target === $('dlg') && !formSubmit && e.clientX < $('dlg').getBoundingClientRect().left) actions.close(); // 填表中點背景不關閉，避免誤觸遺失內容
 });
 document.addEventListener('submit', e => {
   e.preventDefault();
   const d = Object.fromEntries([...new FormData(e.target)].map(([k, v]) => [k, typeof v === 'string' ? v.trim() : v]));
   const blank = [...e.target.querySelectorAll('input[required]:enabled, select[required]')].find(i => !i.value.trim());
   if (blank) return wrong('請填寫所有欄位。', blank.id);
-  formSubmit(d);
+  if (formPlaces.some(x => reading.get(x)) && e.target.querySelector('.photos')) return wrong('照片還在處理，請等照片出現後再送出。');
+  sync();
+  formSubmit?.(d);
 });
 document.addEventListener('change', e => {
   const t = e.target;
@@ -850,16 +1164,13 @@ document.addEventListener('change', e => {
     syncPicks();
     if (t.value === OTHER) $(t.id + '-new').focus();
   }
-  if (t.name === 'from') {
-    const p = part(t.dataset.id);
-    if (p.coded) { $('code-list').innerHTML = codeBox(spot(p, t.value).codes); $('code-n').textContent = 0; }
-    else $('f-qty').max = t.dataset.max;
-  }
   if (t.name === 'code' && t.type === 'checkbox') $('code-n').textContent = pickedCodes().length;
   if ('acc' in t.dataset) $('f-accq-' + t.dataset.acc).disabled = !t.checked;
   if (t.id === 'f-coded') { formCoded = t.checked; drawPlaces(); }
 });
 document.addEventListener('input', e => {
+  if (formSubmit && e.target.closest('#dlg form:not([data-free])')) dirty = true;
+  if ('take' in e.target.dataset) $('code-n').textContent = [...document.querySelectorAll('[data-take]')].reduce((n, x) => n + (+x.value || 0), 0);
   if (e.target.dataset.a) formAcc[+e.target.dataset.i][e.target.dataset.a] = e.target.value;
   if (e.target.dataset.k) formPlaces[+e.target.dataset.i][e.target.dataset.k] = e.target.value;
   if (e.target.dataset.k === 'text') $('codes-n-' + e.target.dataset.i).textContent = splitCodes(e.target.value).length;
@@ -869,18 +1180,22 @@ $('zoom').addEventListener('keydown', e => {
   if (e.key === 'ArrowRight') showPhoto(1);
 });
 // 同一台電腦開兩個分頁（管理員與借用者）時同步資料
-addEventListener('storage', e => {
-  if (e.key !== KEY) return;
-  db = load();
-  undoData = null;
-  $('toast').hidden = true;
-  if (admin && !adminOf(me)) return actions.logout(); // 帳號已在其他分頁刪除
-  render();
-});
-$('dlg').addEventListener('cancel', e => { if (e.target === $('dlg') && formSubmit) { e.preventDefault(); closePanel(); } });
-$('dlg').addEventListener('close', placeToast);
+addEventListener('storage', e => { if (e.key === KEY) sync(); });
+// Esc：填過的表單先詢問。在 keydown 攔截，連按兩次才不會被瀏覽器直接關掉
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !e.isComposing && $('dlg').open && !$('zoom').open) { e.preventDefault(); actions.close(); } });
+$('dlg').addEventListener('cancel', e => { if (e.target === $('dlg')) { e.preventDefault(); actions.close(); } });
+$('dlg').addEventListener('close', () => { if (!$('dlg').open) { backTo = here = formSubmit = null; dirty = false; } placeToast(); });
+addEventListener('beforeunload', e => { if (dirty && $('dlg').open) e.preventDefault(); });
 $('find-q').oninput = $('man-q').oninput = $('man-project').oninput = $('man-dept').onchange = render;
 $('pro-q').oninput = $('back-q').oninput = render;
 $('project-q').oninput = () => { ui.project = ''; render(); };
-addEventListener('hashchange', () => { render(); scrollTo(0, 0); });
+addEventListener('hashchange', () => {
+  if ($('dlg').open && !dirty) shut();
+  render();
+  scrollTo(0, 0);
+});
 render();
+// 網頁整夜開著時，換日後更新逾期狀態
+let today = isoDay();
+setInterval(() => { if (today !== isoDay()) { today = isoDay(); render(); } }, 60000);
+startPhotos().catch(() => {}); // 不能用時照片仍存在資料裡
