@@ -159,3 +159,4 @@ body{overflow-wrap:break-word}.card strong,.card span,.top h2,.loan>div,.slip h2
 @media(max-width:1000px){#rows td{overflow-wrap:anywhere;min-width:0}}
 .top h2{flex:1}.spot .top strong{flex:1;overflow-wrap:anywhere}.spot .top span,.top>button{flex:none}
 .more{text-align:center;padding:16px}
+main:focus{outline:none}

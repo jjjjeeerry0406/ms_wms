@@ -451,7 +451,13 @@ function adminForm(account) {
 }
 
 const PAGES = { find: renderFind, back: renderBack, manage: renderManage, projects: renderProjects, depts: renderDepts, admins: renderAdmins };
+// 畫面重畫後原本的按鈕會換成新的，用同樣的識別找回來，鍵盤操作才不用從頭開始
+const focusKey = e => !e || e === document.body ? '' : e.id ? '#' + CSS.escape(e.id) : !e.dataset.act ? '' :
+  ['act', 'id', 'key', 'v', 'ref', 'at'].filter(k => k in e.dataset).map(k => `[data-${k}="${CSS.escape(e.dataset[k])}"]`).join('');
+const refocus = key => { if (key && (document.activeElement || document.body) === document.body) document.querySelector(key)?.focus({ preventScroll: true }); };
+let openedBy = ''; // 打開面板的按鈕
 function render() {
+  const key = focusKey(document.activeElement);
   let page = location.hash.slice(1);
   if (!Object.hasOwn(PAGES, page)) page = 'find';
   if (admin && page === 'back') { // 管理員在管理頁直接歸還
@@ -478,14 +484,17 @@ function render() {
   $('wait-count').textContent = wait ? `待交付 ${wait}` : '';
   $('late-count').textContent = late ? `逾期 ${late}` : '';
   PAGES[page]();
+  refocus(key);
 }
 
 /* ---------- 側邊面板 ---------- */
 let panelAt = 0;
 function panel(html) {
   panelAt = Date.now();
+  const open = $('dlg').open;
+  if (!open) openedBy = focusKey(document.activeElement);
   $('dlg-body').innerHTML = html;
-  if (!$('dlg').open) $('dlg').showModal();
+  if (open) $('dlg-body').querySelector('[data-act=close]')?.focus({ preventScroll: true }); else $('dlg').showModal();
   $('dlg').scrollTop = 0;
   here = null;
   dirty = false;
@@ -493,7 +502,12 @@ function panel(html) {
 function shut() {
   backTo = here = formSubmit = null;
   dirty = false;
-  if ($('dlg').open) $('dlg').close();
+  if (!$('dlg').open) return;
+  $('dlg').close();
+  // 回到打開面板的按鈕；按鈕已經不在（例如已交付）就回到這一頁的開頭
+  const old = openedBy && document.querySelector(openedBy), page = document.querySelector('main:not([hidden])');
+  if (!old) page.tabIndex = -1;
+  (old || page).focus({ preventScroll: true });
 }
 function closePanel() {
   const go = backTo;
@@ -505,7 +519,7 @@ const cameFrom = () => $('dlg').open ? here : null; // 從哪個畫面打開表�
 const keepText = () => !(dirty && formSubmit && $('dlg').open) || sure('填寫的內容還沒送出，確定要放棄嗎？');
 const STALE = '這筆資料已在其他視窗更新，請重新查看';
 function stale() { shut(); render(); toast(STALE); }
-const top_ = title => `<div class="top"><h2>${title}</h2><button type="button" data-act="close">關閉</button></div>`;
+const top_ = title => `<div class="top"><h2 id="dlg-title">${title}</h2><button type="button" data-act="close">關閉</button></div>`;
 
 const codeLine = l => l.codes?.length ? `<br>產品編號：${esc(l.codes.join('、'))}` : '';
 function detail(id) {
