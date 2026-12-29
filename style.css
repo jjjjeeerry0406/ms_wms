@@ -139,7 +139,7 @@ textarea{font:inherit;font-weight:400;color:inherit;width:100%;border:1px solid 
 @media(max-width:480px){
  .logo{flex:1 1 100px;max-width:176px}.logo img{width:100%}.user{flex:none;gap:8px;margin-left:auto}
  #cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.card div{padding:10px}
- .list th,.list td{padding:10px 5px}.list td:first-child strong{white-space:nowrap}
+ .list th,.list td{padding:10px 5px}.list td:first-child{min-width:5.2em}
 }
 @media(max-width:480px) and (min-width:361px){.list td:last-child .acts{flex-wrap:nowrap;gap:6px}.list td:last-child button{min-width:0;padding:0 11px}}
 
@@ -154,3 +154,8 @@ textarea{font:inherit;font-weight:400;color:inherit;width:100%;border:1px solid 
 td.who{white-space:normal;min-width:6em;max-width:12em;overflow-wrap:anywhere}
 .slip-head .acts{gap:6px}section.slip>.acts{margin-bottom:14px}
 input[readonly]{background:var(--soft)}
+body{overflow-wrap:break-word}.card strong,.card span,.top h2,.loan>div,.slip h2,.sum,.pick span,h1{overflow-wrap:anywhere}
+.list td,.slip-head span{overflow-wrap:anywhere}#rows td:first-child{overflow-wrap:anywhere;min-width:7em}
+@media(max-width:1000px){#rows td{overflow-wrap:anywhere;min-width:0}}
+.top h2{flex:1}.spot .top strong{flex:1;overflow-wrap:anywhere}.spot .top span,.top>button{flex:none}
+.more{text-align:center;padding:16px}

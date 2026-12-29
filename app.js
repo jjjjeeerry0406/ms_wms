@@ -26,7 +26,8 @@ let formSubmit = null;    // 目前表單的送出處理
 let backTo = null;        // 表單關閉後要重新打開的畫面（函式）
 let here = null;          // 重新打開目前面板的函式，從這裡再開表單時可以回來
 let dirty = false;        // 表單填過但還沒送出
-const ui = { project: '', dept: '', tab: 'all' };
+const PAGE = 100;          // 管理列表一次顯示幾組，紀錄很多時才不會卡
+const ui = { project: '', dept: '', tab: 'all', shown: PAGE };
 
 function load() {
   try {
@@ -219,7 +220,12 @@ const projectExists = code => db.projects.some(x => x.code === code);
 const projectText = code => `${code} ${projectName(code)}`.trim();
 const owner = p => [p.project, p.dept].filter(Boolean).join('・'); // 不歸屬的那一項不顯示
 const projectHas = (q, code) => !!code && has(q, code, projectName(code));
-const has = (q, ...fields) => q.toLowerCase().split(/\s+/).every(w => fields.join(' ').toLowerCase().includes(w));
+// 每個關鍵字都要符合；不分大小寫、全形半形，也忽略內容裡的空格
+const has = (q, ...fields) => {
+  if (!q) return true;
+  const text = fields.map(plain).join('|');
+  return q.split(/\s+/).every(w => text.includes(plain(w)));
+};
 
 function partStatus(p) {
   const loans = openLoans(p.id);
@@ -313,9 +319,11 @@ function renderManage() {
   fill('man-dept', 'dept', '全部部門', v => v);
   const q = $('man-q').value.trim(), pj = $('man-project').value, dp = $('man-dept').value;
   // 每筆借還紀錄一列；還有庫存的零件另列一列「在庫」
+  const byPart = new Map(groupSlips(db.loans, l => l.partId).map(g => [g[0].partId, g]));
+  const slips = new Map(groupSlips(db.loans).map(g => [slipKey(g[0]), g]));
   const rows = db.parts.flatMap(p => {
-    const loans = db.loans.filter(l => l.partId === p.id).reverse();
-    return [...(!p.gone && (free(p) || !openLoans(p.id).length) ? [[p, null]] : []), ...loans.map(l => [p, l])];
+    const loans = [...(byPart.get(p.id) || [])].reverse();
+    return [...(!p.gone && (free(p) || !loans.some(l => !l.ret)) ? [[p, null]] : []), ...loans.map(l => [p, l])];
   }).filter(([p, l]) => (!pj || projectHas(pj, p.project)) && (!dp || p.dept === dp) &&
     has(q, p.name, p.id, projectText(p.project), l ? l.from : names(p), l?.borrower || '', l?.borrowerUnit || '', l?.lender || '', l?.lenderUnit || '', (l?.ret || l?.back)?.receiver || '', (l?.ret || l?.back)?.place || '', (l ? l.codes || [] : codesOf(p)).join(' '), (l ? l.acc || [] : p.acc).map(a => a.name).join(' ')));
   const rank = l => l?.pending || l?.back ? -1 : !l ? 2 : l.ret ? 3 : isLate(l) ? 0 : 1;
@@ -345,12 +353,13 @@ function renderManage() {
     return '<tr>' + cells.map((c, i) => `<td data-l="${heads[i] || ''}"${[4, 5, 7].includes(i) ? ' class="who"' : ''}>${c}</td>`).join('') + '</tr>';
   };
   const slip = list => {
-    const l = list[0][1], all = sameSlip(l), wait = all.filter(x => x.pending).length, back = all.filter(x => x.back).length, out = all.filter(canReturn).length;
+    const l = list[0][1], all = slips.get(slipKey(l)), wait = all.filter(x => x.pending).length, back = all.filter(x => x.back).length, out = all.filter(canReturn).length;
     return `<tbody class="slip"><tr class="slip-head"><td colspan="${heads.length + 1}"><div><span><strong>${esc(withUnit(l.borrower, l.borrowerUnit))}</strong> ${day(l.start)} 的借用單，共 ${all.length} 項${list.length < all.length ? `，目前顯示 ${list.length} 項` : ''}</span>
       <span class="acts">${wait > 1 ? `<button class="main" data-act="deliver-all" data-id="${l.id}">全部確認交付（${wait} 項）</button>` : ''}${back > 1 ? `<button class="main" data-act="confirm-all" data-id="${l.id}">全部確認歸還（${back} 項）</button>` : ''}${out > 1 ? `<button data-act="return-all" data-id="${l.id}">整張歸還（${out} 項）</button>` : ''}</span></div></td></tr>${list.map(row).join('')}</tbody>`;
   };
+  const groups = groupSlips(show, ([p, l]) => l ? slipKey(l) : p.id), more = groups.length - ui.shown;
   $('rows').innerHTML = show.length
-    ? `<table><thead><tr>${heads.map(h => `<th>${h}</th>`).join('')}<th></th></tr></thead>${groupSlips(show, ([p, l]) => l ? slipKey(l) : p.id).map(g => g[0][1] ? slip(g) : `<tbody>${row(g[0])}</tbody>`).join('')}</table>`
+    ? `<table><thead><tr>${heads.map(h => `<th>${h}</th>`).join('')}<th></th></tr></thead>${groups.slice(0, ui.shown).map(g => g[0][1] ? slip(g) : `<tbody>${row(g[0])}</tbody>`).join('')}</table>${more > 0 ? `<div class="more"><button data-act="more">顯示更多（還有 ${more} 組）</button></div>` : ''}`
     : '<div class="empty"><p>沒有符合條件的紀錄</p><button data-act="clear">清除篩選</button></div>';
 }
 
@@ -1012,8 +1021,9 @@ const actions = {
   // 再點一次已選的項目會取消選擇
   group: b => { const { key, v } = b.dataset; ui[key] = ui[key] === v ? '' : v; render(); },
   everything: () => { ui.project = ui.dept = $('project-q').value = ''; render(); },
-  tab: b => { ui.tab = b.dataset.v; render(); },
-  clear: () => { ui.tab = 'all'; for (const i of ['man-q', 'man-project', 'man-dept']) $(i).value = ''; render(); },
+  tab: b => { ui.tab = b.dataset.v; ui.shown = PAGE; render(); },
+  more: () => { ui.shown += PAGE; render(); },
+  clear: () => { ui.tab = 'all'; ui.shown = PAGE; for (const i of ['man-q', 'man-project', 'man-dept']) $(i).value = ''; render(); },
   detail: b => detail(b.dataset.id),
   add: () => partForm(),
   edit: b => partForm(b.dataset.id),
@@ -1186,7 +1196,8 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && !e.isCompo
 $('dlg').addEventListener('cancel', e => { if (e.target === $('dlg')) { e.preventDefault(); actions.close(); } });
 $('dlg').addEventListener('close', () => { if (!$('dlg').open) { backTo = here = formSubmit = null; dirty = false; } placeToast(); });
 addEventListener('beforeunload', e => { if (dirty && $('dlg').open) e.preventDefault(); });
-$('find-q').oninput = $('man-q').oninput = $('man-project').oninput = $('man-dept').onchange = render;
+$('find-q').oninput = render;
+$('man-q').oninput = $('man-project').oninput = $('man-dept').onchange = () => { ui.shown = PAGE; render(); };
 $('pro-q').oninput = $('back-q').oninput = render;
 $('project-q').oninput = () => { ui.project = ''; render(); };
 addEventListener('hashchange', () => {
