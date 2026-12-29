@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>夢想倉庫 Moonshine Warehouse</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <a href="#find" class="logo"><img src="logo.svg" alt="夢想倉庫 Moonshine Warehouse"></a>
+  <nav>
+    <a href="#find" id="nav-find">找零件</a>
+    <a href="#back" id="nav-back">登記歸還</a>
+    <a href="#manage" id="nav-manage">管理<span id="wait-count"></span><span id="back-count"></span><span id="late-count"></span></a>
+    <a href="#projects" id="nav-projects">專案</a>
+    <a href="#depts" id="nav-depts">部門</a>
+    <a href="#admins" id="nav-admins">管理員</a>
+  </nav>
+  <div class="user">
+    <span id="me" data-admin></span>
+    <button class="on-blue" data-act="reset" data-admin>還原範例資料</button>
+    <button class="on-blue" data-act="logout" data-admin>登出</button>
+    <button class="on-blue" data-act="login" id="login-btn">管理員登入</button>
+  </div>
+</header>
+
+<main id="page-find">
+  <aside>
+    <h2>專案編號</h2>
+    <input type="search" id="project-q" placeholder="搜尋專案編號或名稱" aria-label="搜尋專案編號或名稱">
+    <div id="project-groups" class="groups" role="group" aria-label="專案編號"></div>
+    <h2>歸屬部門</h2>
+    <div id="dept-groups" class="groups" role="group" aria-label="歸屬部門"></div>
+  </aside>
+  <section>
+    <div class="bar">
+      <h1 id="group-title"></h1>
+      <input type="search" id="find-q" placeholder="搜尋零件名稱、產品編號或位置" aria-label="搜尋零件">
+    </div>
+    <p id="guide">選擇要借的零件，填寫借用登記表，再找倉儲管理員領取。</p>
+    <div id="cards"></div>
+  </section>
+</main>
+
+<main id="page-back" hidden>
+  <div class="bar">
+    <h1>登記歸還</h1>
+    <input type="search" id="back-q" placeholder="搜尋姓名、零件或產品編號" aria-label="搜尋借出紀錄">
+  </div>
+  <p class="lead">找到你借的零件，登記歸還後把零件交給倉儲管理員，管理員確認後才算歸還。</p>
+  <div id="back-rows"></div>
+</main>
+
+<main id="page-manage" hidden>
+  <div class="bar">
+    <h1>管理</h1>
+    <div class="acts"><button data-act="project-add">新增專案</button><button data-act="dept-add">新增部門</button><button class="main" data-act="add">新增零件</button></div>
+  </div>
+  <div class="tabs" id="tabs" role="group" aria-label="狀態"></div>
+  <div class="filters">
+    <input type="search" id="man-q" placeholder="搜尋零件、產品編號、專案、位置或人名" aria-label="搜尋紀錄">
+    <input type="search" id="man-project" list="man-projects" placeholder="專案編號或名稱" aria-label="專案編號或名稱"><datalist id="man-projects"></datalist>
+    <select id="man-dept" aria-label="歸屬部門"></select>
+  </div>
+  <div id="rows"></div>
+</main>
+
+<main id="page-projects" hidden>
+  <div class="bar">
+    <h1>專案</h1>
+    <button class="main" data-act="project-add">新增專案</button>
+  </div>
+  <input type="search" id="pro-q" placeholder="搜尋專案編號或名稱" aria-label="搜尋專案編號或名稱">
+  <div id="project-rows" class="list"></div>
+</main>
+
+<main id="page-depts" hidden>
+  <div class="bar">
+    <h1>部門</h1>
+    <button class="main" data-act="dept-add">新增部門</button>
+  </div>
+  <div id="dept-rows" class="list"></div>
+</main>
+
+<main id="page-admins" hidden>
+  <div class="bar">
+    <h1>管理員</h1>
+    <button class="main" data-act="admin-add">新增管理員</button>
+  </div>
+  <p class="lead">這裡的帳號都能登入，並使用全部的管理功能。</p>
+  <div id="admin-rows" class="list"></div>
+</main>
+
+<footer>介面原型：零件、人名與照片皆為範例，操作內容只存在這台電腦的瀏覽器。</footer>
+
+<dialog id="dlg"><div id="dlg-body"></div></dialog>
+<dialog id="zoom" aria-label="照片"><img alt=""><p></p><div class="acts"><button data-act="prev">上一張</button><button data-act="next">下一張</button><button data-act="unzoom">關閉</button></div></dialog>
+<div id="toast" role="status" hidden></div>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
