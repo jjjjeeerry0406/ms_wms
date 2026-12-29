@@ -380,6 +380,7 @@ function projectForm(code) {
   panel(`${top_(x ? '編輯專案' : '新增專案')}<form>${field('code', '專案編號', x?.code, 'placeholder="例如 PRJ-2615"')}${field('name', '專案名稱', x?.name)}
     ${x ? '<p class="demo">修改編號時，歸屬這個專案的零件會一起更新。</p>' : ''}${buttons(x ? '儲存' : '新增專案')}</form>`);
   formSubmit = d => {
+    if (x && !projectExists(code)) return wrong(`${STALE}。`);
     const next = d.code.toUpperCase();
     if (next === NONE) return wrong(`「${NONE}」是保留字，不能當作專案編號。`, 'f-code');
     if (db.projects.some(y => y.code.toUpperCase() === next && y.code !== code)) return wrong(`專案編號 ${next} 已經存在。`, 'f-code');
@@ -407,6 +408,7 @@ function deptForm(old) {
   panel(`${top_(old ? '編輯部門' : '新增部門')}<form>${field('name', '部門名稱', old)}
     ${old ? '<p class="demo">修改名稱時，歸屬這個部門的零件會一起更新。</p>' : ''}${buttons(old ? '儲存' : '新增部門')}</form>`);
   formSubmit = d => {
+    if (old && !db.depts.includes(old)) return wrong(`${STALE}。`);
     if (d.name === NONE) return wrong(`「${NONE}」是保留字，不能當作部門名稱。`, 'f-name');
     if (db.depts.some(x => sameText(x, d.name) && x !== old)) return wrong(`部門「${d.name}」已經存在。`, 'f-name');
     change(old ? '已儲存部門' : `已新增部門「${d.name}」`, () => {
@@ -640,7 +642,7 @@ function partForm(id) {
   formPlaces = p ? p.places.map(x => ({ ...x, photos: [...x.photos], old: { ...x, codes: [...(x.codes || [])] }, out: usedAt(x.place), text: (x.codes || []).join('\n') })) : [{ place: '', qty: 1, photos: [], text: '' }];
   formCoded = !!p?.coded;
   formAcc = (p?.acc || []).map(a => ({ ...a, old: { ...a }, out: accOut(id, a.name) }));
-  const hadPlaces = formPlaces.map(x => x.old), hadAcc = formAcc.map(a => a.old), hadCoded = formCoded, hadOwner = p && { project: p.project || NONE, dept: p.dept || NONE };
+  const hadPlaces = formPlaces.map(x => x.old), hadAcc = formAcc.map(a => a.old), hadCoded = formCoded, hadName = p?.name, hadOwner = p && { project: p.project || NONE, dept: p.dept || NONE };
   panel(`${top_(p ? '編輯零件' : '新增零件')}<form>
     ${field('name', '零件名稱', p?.name)}
     ${pickField('project', '專案編號', p && (p.project || NONE), db.projects.map(x => [x.code, projectText(x.code)]).sort(), [['project-new', '新的專案編號'], ['project-name', '新的專案名稱']])}${pickField('dept', '歸屬部門', p && (p.dept || NONE), db.depts.map(x => [x, x]), [['dept-new', '新的部門名稱']])}
@@ -657,6 +659,7 @@ function partForm(id) {
     for (const key of ['project', 'dept']) if (d[key + '-new'] === NONE) return wrong(`「${NONE}」請直接從選單選擇。`, `f-${key}-new`);
     // 填表期間可能有人改了專案或部門的名稱；自己沒改選的就沿用最新的
     const latest = p && part(id);
+    if (latest && d.name === hadName) d.name = latest.name;
     if (latest) for (const key of ['project', 'dept']) if (d[key] === hadOwner[key]) d[key] = latest[key] || NONE;
     if (d.project !== NONE && d.project !== OTHER && !projectExists(d.project)) return wrong('這個專案已在其他視窗改名或刪除，請關閉後重新選擇。', 'f-project');
     if (d.dept !== NONE && d.dept !== OTHER && !db.depts.includes(d.dept)) return wrong('這個部門已在其他視窗改名或刪除，請關閉後重新選擇。', 'f-dept');
@@ -678,6 +681,7 @@ function partForm(id) {
       const codes = !cur || !hadCoded ? typed : !formCoded ? [] : [...typed.filter(c => !old.codes.includes(c) || cur.codes.includes(c)), ...cur.codes.filter(c => !old.codes.includes(c) && !typed.includes(c))];
       const qty = formCoded ? codes.length : +x.qty + (cur && !hadCoded ? cur.qty - old.qty : 0);
       if (qty < 0) return wrong(`填表期間「${place}」有人借走，目前剩 ${cur.qty} 個，請重新確認數量。`, 'f-qty-' + i);
+      if (cur && JSON.stringify(rest.photos) === JSON.stringify(old.photos)) rest.photos = cur.photos; // 沒動過照片就用最新的
       list.push({ ...rest, place, codes, qty, old });
     }
     for (const x of hadPlaces.filter(x => x && !formPlaces.some(y => y.old === x))) { // 這次移除的位置
@@ -712,7 +716,7 @@ function partForm(id) {
     const moved = p && (list.some(x => x.old && spot(now, x.old.place).qty !== x.old.qty) || hadAcc.some(a => now.acc.find(x => x.name === a.name)?.qty !== a.qty));
     const data = { name: d.name, project, dept, acc, coded: formCoded, places: list.map(({ old, ...x }) => x) };
     const made = [project && !projectExists(project) && `專案 ${project}`, dept && !db.depts.includes(dept) && `部門「${dept}」`].filter(Boolean);
-    change((p ? '已儲存零件資料' : `已新增「${d.name}」`) + (made.length ? `，並建立${made.join('、')}` : '') + (moved ? '；填表期間有借出或歸還，數量已一併計算' : ''), () => {
+    change((p ? '已儲存零件資料' : `已新增「${d.name}」`) + (made.length ? `，並建立${made.join('、')}` : '') + (moved ? '；填表期間庫存有變動，數量已一併計算' : ''), () => {
       if (project && !projectExists(project)) db.projects.push({ code: project, name: d['project-name'] });
       if (dept && !db.depts.includes(dept)) db.depts.push(dept);
       if (!p) {
