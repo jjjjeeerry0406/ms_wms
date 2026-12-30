@@ -125,8 +125,9 @@ textarea{font:inherit;font-weight:400;color:inherit;width:100%;border:1px solid 
 .codes label:has(:checked){border-color:var(--blue);background:#dfe8f5}
 .codes input,.check input{width:20px;min-height:20px;flex:none;accent-color:var(--blue)}
 .st.wait{color:var(--blue)}
-#wait-count:not(:empty),#back-count:not(:empty){background:var(--orange);color:#fff;font-size:13px;border-radius:4px;padding:0 7px}
+#ask-count:not(:empty),#wait-count:not(:empty),#back-count:not(:empty){background:var(--orange);color:#fff;font-size:13px;border-radius:4px;padding:0 7px}
 .ask{display:grid;gap:14px;justify-items:center;text-align:center;padding:36px 20px;margin-bottom:20px;background:var(--soft);border-radius:8px}.ask input{width:min(100%,420px)}
+.plan{padding:10px 14px;background:var(--soft);border-radius:6px}
 #back-rows{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,380px),1fr));gap:16px}
 .slip h2{font-size:18px}section.slip{border:1px solid var(--line);border-radius:8px;padding:16px 16px 0;align-self:start}section.slip>p{color:var(--mute);margin-bottom:12px}
 #back-rows .loan>div:first-child{display:grid;gap:4px}

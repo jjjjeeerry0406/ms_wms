@@ -32,7 +32,8 @@ const SAMPLE_DEPTS = ['機構部', '電控部', '測試部', '生產部'];
 // 零件的 project（專案編號）或 dept（部門）是空字串，代表「不歸屬」
 // 零件：places 是所有存放位置，每個位置有自己的在庫數量 qty 與多張照片 photos
 // coded 為 true 代表每個實物都有產品編號：places[].codes 是在庫的編號，借用的 codes 是被借走的編號，數量等於編號數
-// 借用：pending 為 true 代表待交付，數量先保留，管理員確認後才算借出
+// 借用：pending 為 true 代表申請中，數量先保留；管理員接受後有 plan（預計交付時間 time 與地點 place），確認交付後才算借出
+// 被拒絕的申請移到 denied，記錄拒絕日期，不影響庫存
 // 借用：lender 是交付者，交付時才有；是登入的管理員時 lenderAccount 記錄帳號
 // 借用：from 是從哪個位置拿走；ret 為 null 代表還沒歸還
 // 照片可以是 'img:編號'（上傳的照片，內容存在 IndexedDB）、data URL，或是 { kind, label } 示意圖
@@ -69,7 +70,7 @@ function sampleData() {
   ].map(([partId, from, qty, borrower, lender, s, e, ret, codes = [], pending = false, acc = []], i) =>
     ({ id: 'L-' + String(i + 1).padStart(4, '0'), partId, from, qty, codes, acc, borrower, borrowerUnit: SAMPLE_UNITS[borrower], lender: pending ? '' : lender, lenderUnit: pending ? '' : '倉儲部', start: isoDay(s), due: isoDay(e), ret, pending }));
   const projects = Object.entries(SAMPLE_PROJECTS).map(([code, name]) => ({ code, name }));
-  return { projects, depts: [...SAMPLE_DEPTS], admins: [{ ...DEMO_ADMIN }], parts, loans };
+  return { projects, depts: [...SAMPLE_DEPTS], admins: [{ ...DEMO_ADMIN }], parts, loans, denied: [] };
 }
 
 // 示意照片：料架上的零件與位置標籤
