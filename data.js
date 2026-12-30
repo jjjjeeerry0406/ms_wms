@@ -33,6 +33,7 @@ const SAMPLE_DEPTS = ['機構部', '電控部', '測試部', '生產部'];
 // 零件：places 是所有存放位置，每個位置有自己的在庫數量 qty 與多張照片 photos
 // coded 為 true 代表每個實物都有產品編號：places[].codes 是在庫的編號，借用的 codes 是被借走的編號，數量等於編號數
 // 借用：pending 為 true 代表待交付，數量先保留，管理員確認後才算借出
+// 借用：lender 是交付者，交付時才有；是登入的管理員時 lenderAccount 記錄帳號
 // 借用：from 是從哪個位置拿走；ret 為 null 代表還沒歸還
 // 照片可以是 'img:編號'（上傳的照片，內容存在 IndexedDB）、data URL，或是 { kind, label } 示意圖
 function sampleData() {
@@ -66,7 +67,7 @@ function sampleData() {
     ['P-0009', 'D 區 01 架 1 層', 1, '黃雅婷', '林志偉', -25, -15, back('陳怡君', 'D 區 暫存區', -13, [pic('motor', 'D 區 暫存區')])],
     ['P-0009', 'D 區 01 架 1 層', 1, '許哲瑋', '陳怡君', 0, 7, null, [], true],
   ].map(([partId, from, qty, borrower, lender, s, e, ret, codes = [], pending = false, acc = []], i) =>
-    ({ id: 'L-' + String(i + 1).padStart(4, '0'), partId, from, qty, codes, acc, borrower, borrowerUnit: SAMPLE_UNITS[borrower], lender, lenderUnit: '倉儲部', start: isoDay(s), due: isoDay(e), ret, pending }));
+    ({ id: 'L-' + String(i + 1).padStart(4, '0'), partId, from, qty, codes, acc, borrower, borrowerUnit: SAMPLE_UNITS[borrower], lender: pending ? '' : lender, lenderUnit: pending ? '' : '倉儲部', start: isoDay(s), due: isoDay(e), ret, pending }));
   const projects = Object.entries(SAMPLE_PROJECTS).map(([code, name]) => ({ code, name }));
   return { projects, depts: [...SAMPLE_DEPTS], admins: [{ ...DEMO_ADMIN }], parts, loans };
 }
