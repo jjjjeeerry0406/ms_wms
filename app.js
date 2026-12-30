@@ -1125,8 +1125,12 @@ const actions = {
   'accept-all': b => acceptForm(b.dataset.id, true),
   // 拒絕後零件放回庫存，紀錄留著讓借用的人看得到
   deny: b => {
-    const l = loanOf(b.dataset.id);
-    if (!l?.pending) return stale();
+    const find = () => { const x = loanOf(b.dataset.id); return x?.pending ? x : null; };
+    let l = find();
+    if (!l) return stale();
+    if (!sure(`確定要拒絕這筆申請嗎？\n\n借出者：${withUnit(l.borrower, l.borrowerUnit)}\n零件：${part(l.partId).name}，${amount(l)}\n\n拒絕後零件會放回庫存，借用的人會看到「申請拒絕」。`)) return;
+    l = find(); // 詢問期間可能已在其他視窗處理
+    if (!l) return stale();
     change(`已拒絕 ${l.borrower} 的申請，數量放回 ${l.from}`, () => {
       putBack(part(l.partId), l.from, l.qty, [], l.codes);
       moveAcc(part(l.partId), l.acc, 1);
