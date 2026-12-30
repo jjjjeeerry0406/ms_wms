@@ -13,6 +13,7 @@
     <a href="#find" id="nav-find">找零件</a>
     <a href="#back" id="nav-back">我的借用</a>
     <a href="#manage" id="nav-manage">管理<span id="ask-count"></span><span id="wait-count"></span><span id="back-count"></span><span id="late-count"></span></a>
+    <a href="#calendar" id="nav-calendar">日曆</a>
     <a href="#projects" id="nav-projects">專案</a>
     <a href="#depts" id="nav-depts">部門</a>
     <a href="#admins" id="nav-admins">管理員</a>
@@ -65,6 +66,18 @@
     <select id="man-dept" aria-label="歸屬部門"></select>
   </div>
   <div id="rows"></div>
+</main>
+
+<main id="page-calendar" hidden>
+  <div class="bar">
+    <h1 id="cal-title" aria-live="polite"></h1>
+    <div class="acts"><button data-act="month" data-v="-1">上個月</button><button data-act="month" data-v="0">今天</button><button data-act="month" data-v="1">下個月</button></div>
+  </div>
+  <div class="cal-top">
+    <input type="search" id="cal-q" placeholder="搜尋零件、產品編號、專案或借出者" aria-label="搜尋日曆">
+    <p class="legend"><span class="ev lend">借出</span><span class="ev due">預計歸還</span><span class="ev late">逾期未還</span><span class="ev done">原訂歸還日（已歸還）</span></p>
+  </div>
+  <div id="cal"></div>
 </main>
 
 <main id="page-projects" hidden>

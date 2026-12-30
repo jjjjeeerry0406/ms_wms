@@ -27,7 +27,7 @@ let backTo = null;        // 表單關閉後要重新打開的畫面（函式）
 let here = null;          // 重新打開目前面板的函式，從這裡再開表單時可以回來
 let dirty = false;        // 表單填過但還沒送出
 const PAGE = 100;          // 管理列表一次顯示幾組，紀錄很多時才不會卡
-const ui = { project: '', dept: '', tab: 'all', shown: PAGE };
+const ui = { project: '', dept: '', tab: 'all', shown: PAGE, month: '' }; // month 是日曆顯示的月份，空字串代表本月
 
 function load() {
   try {
@@ -386,6 +386,51 @@ function renderManage() {
     : !db.parts.length ? noParts() : '<div class="empty"><p>沒有符合條件的紀錄</p><button data-act="clear">清除篩選</button></div>';
 }
 
+/* ---------- 日曆 ---------- */
+// 每筆借出紀錄有兩個日子：借出日與預計歸還日。申請中、待交付和被拒絕的還沒借出，不列入
+function calendarDays() {
+  const q = $('cal-q').value.trim(), days = new Map();
+  const put = (date, kind, l) => days.has(date) ? days.get(date).push({ kind, l }) : days.set(date, [{ kind, l }]);
+  for (const l of db.loans) {
+    const p = part(l.partId);
+    if (l.pending || !has(q, p.name, p.id, projectText(p.project), l.borrower, l.borrowerUnit || '', (l.codes || []).join(' '))) continue;
+    put(l.start, 'lend', l);
+    put(l.due, l.ret ? 'done' : isLate(l) ? 'late' : 'due', l);
+  }
+  const order = ['late', 'due', 'lend', 'done'];
+  for (const list of days.values()) list.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
+  return days;
+}
+const EVENT = { lend: '借出', due: '預計歸還', late: '逾期未還', done: '已歸還' };
+// 分批歸還或從多個位置拿的同一項零件，格子裡只算一項
+const calendarItems = list => groupSlips(list, e => [e.kind, e.l.partId, slipKey(e.l)].join('|')).map(g => g[0]);
+function renderCalendar() {
+  const today = isoDay(), month = ui.month || today.slice(0, 7), [y, m] = month.split('-').map(Number);
+  const days = calendarDays(), size = new Date(y, m, 0).getDate(), lead = new Date(y, m - 1, 1).getDay();
+  $('cal-title').textContent = `${y} 年 ${m} 月`;
+  const cell = n => {
+    const date = `${month}-${String(n).padStart(2, '0')}`, items = calendarItems(days.get(date) || []);
+    const head = `<b${date === today ? ' class="today"' : ''}>${n}</b>`;
+    if (!items.length) return `<div class="day">${head}</div>`;
+    const lends = items.filter(e => e.kind === 'lend'), dues = items.filter(e => e.kind !== 'lend'); // dues 已排序，逾期的在最前面
+    return `<button class="day" data-act="day" data-id="${date}" aria-label="${m} 月 ${n} 日${date === today ? '（今天）' : ''}：${[lends.length && `借出 ${lends.length} 項`, dues.length && `預計歸還 ${dues.length} 項`].filter(Boolean).join('，')}">${head}
+      ${items.slice(0, 3).map(({ kind, l }) => `<span class="ev ${kind}"><small>${EVENT[kind]}・${esc(l.borrower)}</small><span>${esc(part(l.partId).name)}</span></span>`).join('')}${items.length > 3 ? `<span class="rest">還有 ${items.length - 3} 項</span>` : ''}
+      ${lends.length ? `<span class="n ev lend">借 ${lends.length}</span>` : ''}${dues.length ? `<span class="n ev ${dues[0].kind}">還 ${dues.length}</span>` : ''}</button>`;
+  };
+  const blank = n => '<div class="day off"></div>'.repeat(n);
+  const any = [...days.keys()].some(d => d.startsWith(month));
+  $('cal').innerHTML = `<div class="cal">${[...'日一二三四五六'].map(d => `<div class="wd">${d}</div>`).join('')}${blank(lead)}${Array.from({ length: size }, (_, i) => cell(i + 1)).join('')}${blank((7 - (lead + size) % 7) % 7)}</div>
+    ${any ? '' : `<p class="more">${$('cal-q').value.trim() ? '這個月沒有符合的紀錄' : '這個月沒有借出或預計歸還的紀錄'}</p>`}`;
+}
+function dayPanel(date) {
+  backTo = formSubmit = null;
+  const list = calendarDays().get(date) || [];
+  const block = (title, some) => some.length ? `<div><h3>${title}</h3>${some.map(({ l }) => `<div class="loan"><div><button class="link" data-act="detail" data-id="${l.partId}"><strong>${esc(part(l.partId).name)}</strong></button> ${amount(l)} ${badge(loanStatus(l))}
+      <br><small>${esc(withUnit(l.borrower, l.borrowerUnit))} 借用・${day(l.start)} 至 ${day(l.due)}${l.ret ? `・${day(l.ret.date)} 歸還` : ''}${codeLine(l)}${accLine(l)}</small></div></div>`).join('')}</div>` : '';
+  panel(`${top_(`${day(date)}（${'日一二三四五六'[new Date(date + 'T00:00').getDay()]}）`)}${block('預計這天歸還', list.filter(e => e.kind !== 'lend'))}${block('這天借出', list.filter(e => e.kind === 'lend'))}${list.length ? '' : '<p class="none">這天沒有借出或預計歸還的紀錄</p>'}`);
+  here = () => dayPanel(date);
+}
+
 /* ---------- 專案 ---------- */
 function renderProjects() {
   const q = $('pro-q').value.trim();
@@ -475,7 +520,7 @@ function adminForm(account) {
   };
 }
 
-const PAGES = { find: renderFind, back: renderBack, manage: renderManage, projects: renderProjects, depts: renderDepts, admins: renderAdmins };
+const PAGES = { find: renderFind, back: renderBack, manage: renderManage, calendar: renderCalendar, projects: renderProjects, depts: renderDepts, admins: renderAdmins };
 // 畫面重畫後原本的按鈕會換成新的，用同樣的識別找回來，鍵盤操作才不用從頭開始
 const focusKey = e => !e || e === document.body ? '' : e.id ? '#' + CSS.escape(e.id) : !e.dataset.act ? '' :
   ['act', 'id', 'key', 'v', 'ref', 'at'].filter(k => k in e.dataset).map(k => `[data-${k}="${CSS.escape(e.dataset[k])}"]`).join('');
@@ -496,7 +541,7 @@ function render() {
   }
   document.querySelectorAll('[data-admin]').forEach(b => { b.hidden = !admin; });
   $('login-btn').hidden = $('guide').hidden = $('nav-back').hidden = admin;
-  $('nav-manage').hidden = $('nav-projects').hidden = $('nav-depts').hidden = $('nav-admins').hidden = !admin;
+  $('nav-manage').hidden = $('nav-calendar').hidden = $('nav-projects').hidden = $('nav-depts').hidden = $('nav-admins').hidden = !admin;
   $('me').textContent = admin ? adminOf(me).name : '';
   $('nav-find').textContent = admin ? '找零件' : '登記借用';
   for (const p of Object.keys(PAGES)) {
@@ -1101,6 +1146,12 @@ const actions = {
   group: b => { const { key, v } = b.dataset; ui[key] = ui[key] === v ? '' : v; render(); },
   everything: () => { ui.project = ui.dept = $('project-q').value = ''; render(); },
   tab: b => { ui.tab = b.dataset.v; ui.shown = PAGE; render(); },
+  month: b => {
+    const [y, m] = (ui.month || isoDay().slice(0, 7)).split('-').map(Number), n = y * 12 + m - 1 + +b.dataset.v;
+    ui.month = +b.dataset.v ? `${Math.floor(n / 12)}-${String(n % 12 + 1).padStart(2, '0')}` : '';
+    render();
+  },
+  day: b => dayPanel(b.dataset.id),
   more: () => { ui.shown += PAGE; render(); },
   clear: () => { ui.tab = 'all'; ui.shown = PAGE; for (const i of ['man-q', 'man-project', 'man-dept']) $(i).value = ''; render(); },
   detail: b => detail(b.dataset.id),
@@ -1297,7 +1348,7 @@ $('dlg').addEventListener('close', () => { if (!$('dlg').open) { backTo = here =
 addEventListener('beforeunload', e => { if (dirty && $('dlg').open) e.preventDefault(); });
 $('find-q').oninput = render;
 $('man-q').oninput = $('man-project').oninput = $('man-dept').onchange = () => { ui.shown = PAGE; render(); };
-$('pro-q').oninput = $('back-q').oninput = render;
+$('pro-q').oninput = $('back-q').oninput = $('cal-q').oninput = render;
 $('project-q').oninput = () => { ui.project = ''; render(); };
 addEventListener('hashchange', () => {
   if ($('dlg').open && !dirty) shut();

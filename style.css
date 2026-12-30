@@ -166,3 +166,18 @@ main:focus{outline:none}
 /* 錯誤訊息固定在看得到的地方；有提示時多留空間，才不會擋住按鈕 */
 #err{position:sticky;bottom:0;z-index:1;background:#fff;padding:10px 0;border-top:1px solid var(--red)}
 #dlg:has(#toast:not([hidden])) #dlg-body{padding-bottom:128px}
+/* 日曆：寬螢幕列出零件，手機只顯示數量，點日期看明細 */
+.cal-top{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;margin-bottom:16px}.cal-top input{flex:0 1 380px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:14px}
+.ev{border-left:4px solid var(--c);padding-left:7px}.ev.lend{--c:var(--orange)}.ev.due{--c:var(--blue)}.ev.late{--c:var(--red)}.ev.done{--c:#8a96a1}
+.cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border:solid var(--line);border-width:1px 0 0 1px}
+.cal>*{border:solid var(--line);border-width:0 1px 1px 0;border-radius:0}
+.wd{padding:8px;text-align:center;font-size:14px;font-weight:600;color:var(--mute)}
+.day{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:6px;min-height:112px;padding:6px 8px 8px;text-align:left;font-weight:400;font-size:14px;line-height:1.35;white-space:normal}
+.day.off{background:var(--soft)}.day b{align-self:flex-start;min-width:26px;line-height:26px;text-align:center}.day .today{background:var(--blue);color:#fff;border-radius:13px}
+.day .ev{overflow-wrap:anywhere}.day .ev small{display:block;font-size:13px}.day .ev span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}.day .ev.late small{color:var(--red)}
+.day .n{display:none}.rest{color:var(--blue);font-weight:600}button.day:focus-visible{outline-offset:-3px}
+@media(max-width:800px){
+ .cal-top input{flex:1 1 100%}.day{min-height:84px;padding:4px 2px;gap:4px;align-items:center;font-size:13px}.day b{align-self:center}
+ .day .ev:not(.n),.rest{display:none}.day .n{display:block;border-left-width:3px;padding-left:3px}
+}
