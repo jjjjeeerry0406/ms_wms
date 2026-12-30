@@ -181,3 +181,10 @@ main:focus{outline:none}
  .cal-top input{flex:1 1 100%}.day{min-height:84px;padding:4px 2px;gap:4px;align-items:center;font-size:13px}.day b{align-self:center}
  .day .ev:not(.n),.rest{display:none}.day .n{display:block;border-left-width:3px;padding-left:3px}
 }
+/* 產品編號很多時：搜尋、範圍勾選、收合 */
+.code-tools{display:grid;gap:8px;margin-top:10px}.code-tools input{width:100%}
+.range{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto;gap:8px;align-items:center}
+.code-tools .acts{align-items:center}
+.codes-more{display:inline}.codes-more[open]{display:block}.codes-more summary{cursor:pointer;display:inline}.codes-more u{color:var(--blue)}.codes-more div{max-height:200px;overflow-y:auto;margin-top:4px}
+.typed:empty{display:none}#code-view{margin-top:10px;overflow-wrap:anywhere}
+@media(max-width:420px){.range{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr)}.range button{grid-column:1/-1}}

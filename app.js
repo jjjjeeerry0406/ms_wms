@@ -26,6 +26,7 @@ let formSubmit = null;    // 目前表單的送出處理
 let backTo = null;        // 表單關閉後要重新打開的畫面（函式）
 let here = null;          // 重新打開目前面板的函式，從這裡再開表單時可以回來
 let dirty = false;        // 表單填過但還沒送出
+const MANY = 10;           // 產品編號超過這個數量，才顯示搜尋與範圍勾選
 const PAGE = 100;          // 管理列表一次顯示幾組，紀錄很多時才不會卡
 const ui = { project: '', dept: '', tab: 'all', shown: PAGE, month: '' }; // month 是日曆顯示的月份，空字串代表本月
 
@@ -186,7 +187,25 @@ const free = p => p.places.reduce((n, x) => n + x.qty, 0); // 各位置的在庫
 const total = p => free(p) + lent(p.id) + held(p.id);
 const spot = (p, name) => p.places.find(x => x.place === name);
 const codesOf = p => p.places.flatMap(x => x.codes || []); // 在庫的產品編號
-const shortCodes = list => list.slice(0, 3).join('、') + (list.length > 3 ? ` 等 ${list.length} 個` : '');
+const byCode = (a, b) => a.localeCompare(b, 'en', { numeric: true });
+const cutCode = c => /^(.*?)(\d{1,15})$/.exec(c) || [c, c, '']; // [編號, 前面的文字, 最後的數字]
+// 連號 3 個以上合併成一段，傳回 [{ text, codes }]：SM400-001～100
+function codeRuns(list) {
+  const runs = [];
+  for (const c of [...list].sort(byCode)) {
+    const run = runs.at(-1), [, pre, num] = cutCode(run?.at(-1) || '');
+    run && num && c === pre + String(+num + 1).padStart(num.length, '0') ? run.push(c) : runs.push([c]);
+  }
+  return runs.flatMap(r => r.length > 2 ? [{ text: `${r[0]}～${cutCode(r.at(-1))[2]}`, codes: r }] : r.map(c => ({ text: c, codes: [c] })));
+}
+const runText = runs => runs.map(r => r.text).join('、');
+const shortCodes = list => { const runs = codeRuns(list); return runText(runs.slice(0, 3)) + (runs.length > 3 ? ` 等 ${list.length} 個` : ''); };
+// 明細用：段數太多時先收起來，點一下才展開
+function codesHtml(list) {
+  const runs = codeRuns(list), n = list.length > MANY ? `（共 ${list.length} 個）` : '';
+  if (runs.length <= 8) return esc(runText(runs)) + n;
+  return `<details class="codes-more"><summary>${esc(runText(runs.slice(0, 5)))}… 共 ${list.length} 個，<u>顯示全部</u></summary><div>${esc(runText(runs))}</div></details>`;
+}
 const names = p => p.places.map(x => x.place).join(' ');
 // 把數量放回某個位置；位置不存在就新增
 function putBack(p, place, qty, photos = [], codes = []) {
@@ -194,7 +213,7 @@ function putBack(p, place, qty, photos = [], codes = []) {
   const x = spot(p, place);
   if (!x) return p.places.push({ place, qty, photos, codes });
   x.qty += qty;
-  x.codes = [...(x.codes || []), ...codes].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+  x.codes = [...(x.codes || []), ...codes].sort(byCode);
 }
 // back 是借用的人登記的歸還，管理員確認前仍算借出；逾期只算到登記歸還那天
 // 配件的在庫數量記在零件上，不分存放位置
@@ -601,7 +620,7 @@ const STALE = '這筆資料已在其他視窗更新，請重新查看';
 function stale() { shut(); render(); toast(STALE); }
 const top_ = title => `<div class="top"><h2 id="dlg-title">${title}</h2><button type="button" data-act="close">關閉</button></div>`;
 
-const codeLine = l => l.codes?.length ? `<br>產品編號：${esc(l.codes.join('、'))}` : '';
+const codeLine = l => l.codes?.length ? `<br>產品編號：${codesHtml(l.codes)}` : '';
 function detail(id) {
   const p = part(id);
   if (!p) return shut();
@@ -612,7 +631,7 @@ function detail(id) {
     ${p.project ? `<dt>專案編號</dt><dd>${esc(projectText(p.project))}</dd>` : ''}${p.dept ? `<dt>歸屬部門</dt><dd>${esc(p.dept)}</dd>` : ''}<dt>零件編號</dt><dd>${p.id}</dd>${p.acc.length && !p.gone ? `<dt>配件</dt><dd>${p.acc.map(a => `${esc(a.name)}：在庫 ${a.qty} 個${accOut(id, a.name) ? `，借出或待交付 ${accOut(id, a.name)} 個` : ''}`).join('<br>')}</dd>` : ''}</dl>
     ${p.gone ? '' : `<div class="acts"><button class="main" data-act="borrow" data-id="${id}" ${free(p) ? '' : 'disabled'}>${free(p) ? '借出' : '已全數借出'}</button>
     <button data-act="edit" data-id="${id}">編輯資料</button><button class="danger" data-act="delete" data-id="${id}">刪除</button></div>
-    <div><h3>所在位置</h3>${p.places.map(x => `<div class="spot"><div class="top"><strong>${esc(x.place)}</strong><span>在庫 ${x.qty} 個</span></div>${p.coded && x.qty ? `<small>產品編號：${esc(x.codes.join('、'))}</small>` : ''}
+    <div><h3>所在位置</h3>${p.places.map(x => `<div class="spot"><div class="top"><strong>${esc(x.place)}</strong><span>在庫 ${x.qty} 個</span></div>${p.coded && x.qty ? `<small>產品編號：${codesHtml(x.codes)}</small>` : ''}
       <div class="pics">${x.photos.map((_, i) => thumb(`${id}|${x.place}`, x.place, i)).join('') || '<span class="none">沒有照片</span>'}</div></div>`).join('')}</div>`}
     ${waits.length ? `<div><h3>申請中與待交付</h3>${waits.map(l => `<div class="loan"><div><strong>${esc(withUnit(l.borrower, l.borrowerUnit))}</strong> 登記借用 ${amount(l)} ${badge(loanStatus(l))}
       <br><small>${day(l.start)} 至 ${day(l.due)}・取自 ${esc(l.from)}${codeLine(l)}${accLine(l)}${l.plan ? `<br>預計 ${planTime(l)} 在 ${esc(l.plan.place)} 交付` : ''}</small></div>${askButtons(l).replace('</div>', `<button data-act="modify" data-id="${l.id}">修改</button></div>`)}</div>`).join('')}</div>` : ''}
@@ -657,10 +676,68 @@ const people = () => !admin ? '' : options('people', [...new Set([...db.admins.f
 const places = () => options('places', [...new Set(live().flatMap(p => p.places.map(x => x.place)))].sort());
 const buttons = text => `<p class="err" id="err" role="alert"></p><div class="acts"><button class="main">${text}</button><button type="button" data-act="close">取消</button></div>`;
 // 勾選產品編號，數量等於勾選的個數；on 是預先勾選的編號，n 是第一個欄位的序號，at 是第幾個位置
-const codeBox = (codes, on, n = 0, at = 0) => `<div class="codes">${codes.map((c, i) => `<label><input type="checkbox" name="code" id="f-code-${n + i}" data-at="${at}" value="${esc(c)}" ${on?.includes(c) ? 'checked' : ''}>${esc(c)}</label>`).join('')}</div>`;
-const codePick = (title, codes, on) => `<div><strong>${title}</strong> <small>已選 <span id="code-n">${on ? on.length : 0}</span> 個</small><div id="code-list">${codeBox(codes, on)}</div></div>`;
+const codeBox = (codes, on, n = 0, at = 0) => `${codes.length > MANY ? `<div class="code-tools" data-at="${at}">
+  <input type="search" data-tool="find" placeholder="搜尋產品編號" aria-label="搜尋產品編號" autocomplete="off">
+  <div class="range"><input data-tool="from" placeholder="從，例如 ${esc(cutCode(codes[0])[2] || codes[0])}" aria-label="從哪個編號" autocomplete="off"><span>到</span><input data-tool="to" placeholder="例如 ${esc(cutCode(codes.at(-1))[2] || codes.at(-1))}" aria-label="到哪個編號" autocomplete="off"><button type="button" data-act="codes-range" data-at="${at}">勾選範圍</button></div>
+  <div class="acts"><button type="button" data-act="codes-all" data-at="${at}">全選</button><button type="button" data-act="codes-none" data-at="${at}">全部取消</button><small role="status"></small></div></div>` : ''}<div class="codes" data-at="${at}">${codes.map((c, i) => `<label><input type="checkbox" name="code" id="f-code-${n + i}" data-at="${at}" value="${esc(c)}" ${on?.includes(c) ? 'checked' : ''}>${esc(c)}</label>`).join('')}</div>`;
+// 編號很多時，把已選的列在下方，不用捲動就能核對
+const codeView = (n, on) => n > MANY ? `<p class="demo" id="code-view">${viewText(on || [])}</p>` : '';
+const viewText = list => list.length ? `已選：${codesHtml(list)}` : '還沒選擇產品編號';
+function countCodes() {
+  const list = pickedCodes();
+  $('code-n').textContent = list.length;
+  for (const x of $('dlg-body').querySelectorAll('.code-tools [role=status]')) x.textContent = ''; // 上一次勾選的結果已經過時
+  if ($('code-view')) $('code-view').innerHTML = viewText(list);
+}
+// 每個位置各有一組搜尋與範圍勾選，at 是第幾個位置
+function codeTools(at) {
+  const box = $('dlg-body').querySelector(`.code-tools[data-at="${at}"]`), labels = [...$('dlg-body').querySelectorAll(`.codes[data-at="${at}"] label`)];
+  return { val: k => clean(box.querySelector(`[data-tool=${k}]`).value), say: t => { box.querySelector('[role=status]').textContent = t; }, all: box.querySelector('[data-act=codes-all]'), labels };
+}
+function findCodes(at) {
+  const { val, say, all, labels } = codeTools(at), q = val('find');
+  for (const x of labels) x.hidden = !has(q, x.textContent);
+  const n = labels.filter(x => !x.hidden).length;
+  all.textContent = q ? '勾選搜尋結果' : '全選';
+  all.disabled = !n;
+  say(!q ? '' : n ? `找到 ${n} 個` : '找不到符合的編號');
+}
+function setCodes(labels, on) {
+  for (const x of labels) x.querySelector('input').checked = on;
+  dirty = true;
+  countCodes();
+}
+// 可以只打數字（1 到 40），也可以打完整編號
+function pickRange(at) {
+  const { val, say, labels } = codeTools(at), [a, b] = ['from', 'to'].map(k => cutCode(upper(val(k))));
+  if (!a[2] || !b[2]) return say('請輸入開始和結束的編號');
+  if (a[1] && b[1] && a[1] !== b[1]) return say('開始和結束的編號要是同一種開頭');
+  const pre = a[1] || b[1], [lo, hi] = [+a[2], +b[2]].sort((x, y) => x - y);
+  const hit = labels.filter(x => { const c = cutCode(upper(x.querySelector('input').value)); return c[2] && (!pre || c[1] === pre) && +c[2] >= lo && +c[2] <= hi; });
+  if (!hit.length) return say('這個範圍沒有可選的編號');
+  setCodes(hit, true);
+  const gap = hi - lo + 1 - hit.length;
+  say(`已勾選 ${hit.length} 個${gap > 0 ? `，範圍內另外 ${gap} 個不在這裡` : ''}`);
+}
+const codePick = (title, codes, on) => `<div><strong>${title}</strong> <small>已選 <span id="code-n">${on ? on.length : 0}</span> 個</small><div id="code-list">${codeBox(codes, on)}</div>${codeView(codes.length, on)}</div>`;
 const pickedCodes = () => [...$('dlg-body').querySelectorAll('[name=code]:checked')].map(x => x.value);
-const splitCodes = text => text.split(/[\n\t,，、;；]+/).map(clean).filter(Boolean);
+// 「SM400-001～100」或「SM400-001～SM400-100」展開成每個編號；不是範圍傳回 null，範圍寫錯傳回 []
+const RANGE_MAX = 1000;
+function openRange(text) {
+  const m = /^(.*\d)\s*[~〜∼]\s*(.*\d)$/.exec(text.normalize('NFKC'));
+  if (!m) return null;
+  const [, pre, from] = cutCode(m[1]), [, pre2, to] = cutCode(m[2]), n = +to - +from + 1;
+  if (pre2 && !sameText(pre, pre2) || !(n > 0 && n <= RANGE_MAX)) return [];
+  return Array.from({ length: n }, (_, i) => pre + String(+from + i).padStart(from.length, '0'));
+}
+const codeParts = text => text.split(/[\n\t\r,，、;；]+/).map(clean).filter(Boolean);
+// known 是原本就有的編號，就算裡面有「~」也照原樣保留
+const splitCodes = (text, known = []) => codeParts(text).flatMap(c => known.includes(c) ? [c] : openRange(c) || [c]);
+const badRange = (text, known = []) => codeParts(text).find(c => !known.includes(c) && openRange(c)?.length === 0);
+const rangeError = c => `「${c}」不是正確的範圍。請由小到大輸入，一次最多 ${RANGE_MAX} 個，例如 SM400-001～100。`;
+// 編輯時編號很多就用範圍表示；展開後會跟原本不同的照樣一行一個
+const codesInput = list => (list.length > MANY ? codeRuns(list).flatMap(r => r.codes.length < 2 || openRange(r.text)?.join() === r.codes.join() ? [r.text] : r.codes) : list).join('\n');
+const typedView = x => { const bad = badRange(x.text, x.old?.codes), list = splitCodes(x.text, x.old?.codes); return bad ? `<span class="err">${esc(rangeError(bad))}</span>` : list.length > MANY || openRange(codeParts(x.text)[0] || '') ? codesHtml(list) : ''; };
 const summary = p => `<div class="sum"><div><strong>${esc(p.name)}</strong><br><small>${esc(owner(p))}</small></div></div>`;
 const wrong = (text, id) => {
   $('err').textContent = text;
@@ -707,7 +784,7 @@ async function readPhotos(i, files) {
 function drawPlaces() {
   $('spots').innerHTML = formPlaces.map((x, i) => `<fieldset><legend>位置 ${i + 1}</legend>
     ${field('place-' + i, '位置名稱', x.place, `list="places" data-i="${i}" data-k="place" placeholder="例如 A 區 01 架 2 層"`, formCoded ? '' : 'half')}
-    ${formCoded ? `<label><span>在庫的產品編號 <small>一行一個，共 <span id="codes-n-${i}">${splitCodes(x.text).length}</span> 個</small></span><textarea id="f-codes-${i}" rows="4" data-i="${i}" data-k="text" placeholder="例如&#10;SM400-001&#10;SM400-002">${esc(x.text)}</textarea></label>`
+    ${formCoded ? `<label><span>在庫的產品編號 <small>一行一個，連號可以輸入範圍，共 <span id="codes-n-${i}">${splitCodes(x.text, x.old?.codes).length}</span> 個</small></span><textarea id="f-codes-${i}" rows="4" data-i="${i}" data-k="text" placeholder="例如&#10;SM400-001～100&#10;SM400-105">${esc(x.text)}</textarea></label><small class="typed" id="codes-view-${i}">${typedView(x)}</small>`
       : field('qty-' + i, '在庫數量', x.qty, `type="number" min="0" step="1" data-i="${i}" data-k="qty"`, 'half')}
     <div class="photos" id="photos-${i}"></div>
     ${x.out ? '<small>還有從這裡借出或待交付的，處理完才能移除這個位置。</small>' : formPlaces.length > 1 ? `<div><button type="button" class="danger" data-act="unplace" data-i="${i}">移除這個位置</button></div>` : ''}</fieldset>`).join('');
@@ -724,7 +801,7 @@ function partForm(id) {
   backTo = id ? () => detail(id) : null;
   // old 記住打開表單時的位置名稱、數量與編號，儲存時才能只套用改過的部分
   const usedAt = place => openLoans(id).some(l => l.from === place);
-  formPlaces = p ? p.places.map(x => ({ ...x, photos: [...x.photos], old: { ...x, codes: [...(x.codes || [])] }, out: usedAt(x.place), text: (x.codes || []).join('\n') })) : [{ place: '', qty: 1, photos: [], text: '' }];
+  formPlaces = p ? p.places.map(x => ({ ...x, photos: [...x.photos], old: { ...x, codes: [...(x.codes || [])] }, out: usedAt(x.place), text: codesInput(x.codes || []) })) : [{ place: '', qty: 1, photos: [], text: '' }];
   formCoded = !!p?.coded;
   formAcc = (p?.acc || []).map(a => ({ ...a, old: { ...a }, out: accOut(id, a.name) }));
   const hadPlaces = formPlaces.map(x => x.old), hadAcc = formAcc.map(a => a.old), hadCoded = formCoded, hadName = p?.name, hadOwner = p && { project: p.project || NONE, dept: p.dept || NONE };
@@ -760,7 +837,8 @@ function partForm(id) {
     if (p && formCoded !== hadCoded && busy.length) return wrong('有零件借出中或待交付，不能更改是否使用產品編號。');
     const list = [];
     for (const [i, x] of formPlaces.entries()) {
-      const { old, text, out: _, ...rest } = x, place = clean(x.place), typed = formCoded ? splitCodes(text) : [];
+      const { old, text, out: _, ...rest } = x, place = clean(x.place), typed = formCoded ? splitCodes(text, old?.codes) : [], bad = formCoded && badRange(text, old?.codes);
+      if (bad) return wrong(rangeError(bad), 'f-codes-' + i);
       const cur = old && spot(now, old.place);
       if (old && !cur) return wrong(`「${old.place}」已在其他視窗改名或移除，請關閉後重新編輯。`, 'f-place-' + i);
       const codes = !cur || !hadCoded ? typed : !formCoded ? [] : [...typed.filter(c => !old.codes.includes(c) || cur.codes.includes(c)), ...cur.codes.filter(c => !old.codes.includes(c) && !typed.includes(c))];
@@ -840,7 +918,7 @@ function takeBox(p, old) {
     return `<div class="take ${x.qty ? '' : 'off'}"><div>${thumb(`${p.id}|${x.place}`, x.place)}<span>${esc(x.place)}<br><small>${x.qty ? `可借 ${x.qty} 個` : '已全數借出'}</small></span>
       ${p.coded ? '' : `<input type="number" id="f-take-${i}" data-take="${i}" min="0" max="${x.qty}" step="1" value="${old ? mine ? old.qty : 0 : i === first ? 1 : 0}" required ${x.qty ? '' : 'disabled'} aria-label="從${esc(x.place)}借用的數量">`}</div>
       ${p.coded && x.qty ? codeBox(x.codes, mine ? old.codes : [], at, i) : ''}</div>`;
-  }).join('');
+  }).join('') + (p.coded ? codeView(p.places.some(x => x.codes.length > MANY) ? n : 0, old?.codes) : '');
 }
 const taken = p => p.places.map((x, i) => {
   const codes = p.coded ? [...$('dlg-body').querySelectorAll(`[name=code][data-at="${i}"]:checked`)].map(c => c.value) : [];
@@ -913,7 +991,7 @@ function borrowForm(id, loanId) {
     formSubmit = null;
     lastSent = { borrower: d.borrower, borrowerUnit: d.borrowerUnit, due: d.due };
     const slip = sameSlip(main), codes = takes.flatMap(t => t.codes);
-    panel(`${top_('登記已送出')}${unsaved(saved)}<dl><dt>零件</dt><dd><strong>${esc(now.name)}</strong>，${n} 個</dd>${codes.length ? `<dt>產品編號</dt><dd>${esc(codes.join('、'))}</dd>` : ''}${acc.length ? `<dt>配件</dt><dd>${esc(accText(acc))}</dd>` : ''}<dt>拿取位置</dt><dd>${takes.map(t => esc(t.place) + (takes.length > 1 ? `：${t.n} 個` : '')).join('<br>')}</dd><dt>借出者</dt><dd>${esc(withUnit(d.borrower, d.borrowerUnit))}</dd>
+    panel(`${top_('登記已送出')}${unsaved(saved)}<dl><dt>零件</dt><dd><strong>${esc(now.name)}</strong>，${n} 個</dd>${codes.length ? `<dt>產品編號</dt><dd>${codesHtml(codes)}</dd>` : ''}${acc.length ? `<dt>配件</dt><dd>${esc(accText(acc))}</dd>` : ''}<dt>拿取位置</dt><dd>${takes.map(t => esc(t.place) + (takes.length > 1 ? `：${t.n} 個` : '')).join('<br>')}</dd><dt>借出者</dt><dd>${esc(withUnit(d.borrower, d.borrowerUnit))}</dd>
       <dt>借出日期範圍</dt><dd>${day(d.start)} 至 ${day(d.due)}</dd></dl><p class="demo"><strong>申請中，還沒完成借出。</strong>零件已先為你保留。管理員接受後，到「我的借用」查看交付時間和地點，領取後才算借出。</p>${kinds(slip) > 1 ? `<div><strong>同一天的借用單，共 ${kinds(slip)} 項</strong><br>${[...new Set(slip.map(l => part(l.partId).name))].map(esc).join('、')}</div>` : ''}<p>領取前要修改或取消，請到「我的借用」輸入姓名。</p><div class="acts"><button class="main" data-act="again">再登記其他零件</button><button data-act="mine">查看我的借用</button><button data-act="close">完成</button></div>`);
   };
 }
@@ -945,7 +1023,7 @@ function deliverForm(loanId, back = cameFrom()) {
   if (!l || !isReady(l)) return stale();
   const p = part(l.partId);
   panel(`${top_('確認交付')}${summary(p)}
-    <dl><dt>借出者</dt><dd><strong>${esc(withUnit(l.borrower, l.borrowerUnit))}</strong></dd><dt>數量</dt><dd>${l.qty} 個</dd>${l.codes?.length ? `<dt>產品編號</dt><dd><strong>${esc(l.codes.join('、'))}</strong></dd>` : ''}${accText(l.acc) ? `<dt>配件</dt><dd><strong>${esc(accText(l.acc))}</strong></dd>` : ''}
+    <dl><dt>借出者</dt><dd><strong>${esc(withUnit(l.borrower, l.borrowerUnit))}</strong></dd><dt>數量</dt><dd>${l.qty} 個</dd>${l.codes?.length ? `<dt>產品編號</dt><dd><strong>${codesHtml(l.codes)}</strong></dd>` : ''}${accText(l.acc) ? `<dt>配件</dt><dd><strong>${esc(accText(l.acc))}</strong></dd>` : ''}
     <dt>拿取位置</dt><dd><div class="place">${thumb(`${p.id}|${l.from}`, l.from)}<span>${esc(l.from)}</span></div></dd><dt>借出日期</dt><dd>${day(l.start)}（登記日）</dd><dt>約定交付</dt><dd>${planTime(l)}<br>${esc(l.plan.place)}</dd></dl>
     <div><button data-act="modify" data-id="${l.id}">修改數量、編號或配件</button></div>
     <form>${lenderFields()}
@@ -1052,7 +1130,7 @@ function returnForm(loanId) {
       $('toast').hidden = true;
       formSubmit = null;
       const accLeft = lentAcc.map(a => ({ name: a.name, qty: a.qty - (acc.find(x => x.name === a.name)?.qty || 0) }));
-      return panel(`${top_('歸還已登記')}${unsaved(saved)}<dl><dt>零件</dt><dd><strong>${esc(p.name)}</strong>${qty ? `，${qty} 個` : ''}</dd>${acc.length ? `<dt>配件</dt><dd>${esc(accText(acc))}</dd>` : ''}${accText(accLeft) ? `<dt>還沒還的配件</dt><dd>${esc(accText(accLeft))}</dd>` : ''}${codes.length ? `<dt>產品編號</dt><dd>${esc(codes.join('、'))}</dd>` : ''}<dt>借出者</dt><dd>${esc(withUnit(loan.borrower, loan.borrowerUnit))}</dd>${d.receiver ? `<dt>歸還接收人</dt><dd>${esc(d.receiver)}</dd>` : ''}<dt>歸還地點</dt><dd>${esc(b.place)}</dd><dt>歸還日期</dt><dd>${day(b.date)}</dd></dl>
+      return panel(`${top_('歸還已登記')}${unsaved(saved)}<dl><dt>零件</dt><dd><strong>${esc(p.name)}</strong>${qty ? `，${qty} 個` : ''}</dd>${acc.length ? `<dt>配件</dt><dd>${esc(accText(acc))}</dd>` : ''}${accText(accLeft) ? `<dt>還沒還的配件</dt><dd>${esc(accText(accLeft))}</dd>` : ''}${codes.length ? `<dt>產品編號</dt><dd>${codesHtml(codes)}</dd>` : ''}<dt>借出者</dt><dd>${esc(withUnit(loan.borrower, loan.borrowerUnit))}</dd>${d.receiver ? `<dt>歸還接收人</dt><dd>${esc(d.receiver)}</dd>` : ''}<dt>歸還地點</dt><dd>${esc(b.place)}</dd><dt>歸還日期</dt><dd>${day(b.date)}</dd></dl>
         ${HANDOVER}<div class="acts"><button class="main" data-act="close">完成</button></div>`);
     }
     const rest = restText(loan, b);
@@ -1181,6 +1259,9 @@ const actions = {
   fresh: () => { nextBorrow = null; render(); },
   acc: () => { formAcc.push({ name: '', qty: 1, out: 0 }); drawAcc(); $('f-acc-name-' + (formAcc.length - 1)).focus(); },
   unacc: b => { dirty = true; formAcc.splice(+b.dataset.i, 1); drawAcc(); },
+  'codes-range': b => pickRange(b.dataset.at),
+  'codes-all': b => setCodes(codeTools(b.dataset.at).labels.filter(x => !x.hidden), true),
+  'codes-none': b => { setCodes(codeTools(b.dataset.at).labels, false); },
   accept: b => acceptForm(b.dataset.id),
   'accept-all': b => acceptForm(b.dataset.id, true),
   // 拒絕後零件放回庫存，紀錄留著讓借用的人看得到
@@ -1302,7 +1383,7 @@ const actions = {
   unzoom: () => $('zoom').close(),
 };
 // 沒登入時只允許這些操作。這只是介面上的限制，正式版必須由後台檢查權限。
-const PUBLIC = ['group', 'everything', 'borrow', 'modify', 'cancel', 'return', 'return-all', 'unback', 'mine', 'again', 'fresh', 'fake', 'unphoto', 'close', 'login', 'zoom', 'unzoom', 'prev', 'next'];
+const PUBLIC = ['codes-range', 'codes-all', 'codes-none', 'group', 'everything', 'borrow', 'modify', 'cancel', 'return', 'return-all', 'unback', 'mine', 'again', 'fresh', 'fake', 'unphoto', 'close', 'login', 'zoom', 'unzoom', 'prev', 'next'];
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]');
   if (b) {
@@ -1331,16 +1412,28 @@ document.addEventListener('change', e => {
     syncPicks();
     if (t.value === OTHER) $(t.id + '-new').focus();
   }
-  if (t.name === 'code' && t.type === 'checkbox') $('code-n').textContent = pickedCodes().length;
+  if (t.name === 'code' && t.type === 'checkbox') countCodes();
   if ('acc' in t.dataset) $('f-accq-' + t.dataset.acc).disabled = !t.checked;
   if (t.id === 'f-coded') { formCoded = t.checked; drawPlaces(); }
 });
 document.addEventListener('input', e => {
-  if (formSubmit && e.target.closest('#dlg form:not([data-free])')) dirty = true;
+  if (formSubmit && !e.target.dataset.tool && e.target.closest('#dlg form:not([data-free])')) dirty = true;
   if ('take' in e.target.dataset) $('code-n').textContent = [...document.querySelectorAll('[data-take]')].reduce((n, x) => n + (+x.value || 0), 0);
   if (e.target.dataset.a) formAcc[+e.target.dataset.i][e.target.dataset.a] = e.target.value;
   if (e.target.dataset.k) formPlaces[+e.target.dataset.i][e.target.dataset.k] = e.target.value;
-  if (e.target.dataset.k === 'text') $('codes-n-' + e.target.dataset.i).textContent = splitCodes(e.target.value).length;
+  if (e.target.dataset.k === 'text') {
+    const i = e.target.dataset.i, x = formPlaces[+i];
+    $('codes-n-' + i).textContent = splitCodes(x.text, x.old?.codes).length;
+    $('codes-view-' + i).innerHTML = typedView(x);
+  }
+  if (e.target.dataset.tool === 'find') findCodes(e.target.closest('.code-tools').dataset.at);
+});
+// 在搜尋與範圍欄位按 Enter 是勾選，不是送出表單
+document.addEventListener('keydown', e => {
+  const k = e.target.dataset?.tool;
+  if (!k || e.key !== 'Enter' || e.isComposing) return;
+  e.preventDefault();
+  if (k !== 'find') pickRange(e.target.closest('.code-tools').dataset.at);
 });
 $('zoom').addEventListener('keydown', e => {
   if (e.key === 'ArrowLeft') showPhoto(-1);
