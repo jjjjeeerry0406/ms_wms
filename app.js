@@ -306,7 +306,7 @@ function renderBack() {
   $('back-rows').innerHTML = groupSlips(list).map(g => {
     const n = g.filter(canReturn).length;
     return `<section class="slip"><h2>${esc(withUnit(g[0].borrower, g[0].borrowerUnit))}</h2><p>${day(g[0].start)} 的借用單，${mine(g[0]) ? `目前 ${kinds(g)} 項` : '只顯示這個產品編號的項目'}</p>${n > 1 && mine(g[0]) ? `<div class="acts"><button class="main" data-act="return-all" data-id="${g[0].id}">整張登記歸還（${kinds(g.filter(canReturn))} 項）</button></div>` : ''}${g.map(item).join('')}</section>`;
-  }).join('') || `<div class="empty"><p>${q ? '目前沒有待交付或借出中的紀錄。如果應該要有，請確認輸入的是登記時的完整姓名，或完整的產品編號。' : '輸入你的姓名，就會列出你登記和借出中的零件。'}</p></div>`;
+  }).join('') || (q ? '<div class="empty"><p>目前沒有待交付或借出中的紀錄。如果應該要有，請確認輸入的是登記時的完整姓名，或完整的產品編號。</p></div>' : '');
 }
 
 /* ---------- 管理 ---------- */
