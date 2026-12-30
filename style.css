@@ -188,3 +188,4 @@ main:focus{outline:none}
 .codes-more{display:inline}.codes-more[open]{display:block}.codes-more summary{cursor:pointer;display:inline}.codes-more u{color:var(--blue)}.codes-more div{max-height:200px;overflow-y:auto;margin-top:4px}
 .typed:empty{display:none}#code-view{margin-top:10px;overflow-wrap:anywhere}
 @media(max-width:420px){.range{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr)}.range button{grid-column:1/-1}}
+.one{display:flex;gap:8px}.one input{flex:1}.one button{flex:none}.code-tools small:empty{display:none}

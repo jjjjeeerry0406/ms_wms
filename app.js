@@ -677,9 +677,9 @@ const places = () => options('places', [...new Set(live().flatMap(p => p.places.
 const buttons = text => `<p class="err" id="err" role="alert"></p><div class="acts"><button class="main">${text}</button><button type="button" data-act="close">取消</button></div>`;
 // 勾選產品編號，數量等於勾選的個數；on 是預先勾選的編號，n 是第一個欄位的序號，at 是第幾個位置
 const codeBox = (codes, on, n = 0, at = 0) => `${codes.length > MANY ? `<div class="code-tools" data-at="${at}">
-  <input type="search" data-tool="find" placeholder="搜尋產品編號" aria-label="搜尋產品編號" autocomplete="off">
-  <div class="range"><input data-tool="from" placeholder="從，例如 ${esc(cutCode(codes[0])[2] || codes[0])}" aria-label="從哪個編號" autocomplete="off"><span>到</span><input data-tool="to" placeholder="例如 ${esc(cutCode(codes.at(-1))[2] || codes.at(-1))}" aria-label="到哪個編號" autocomplete="off"><button type="button" data-act="codes-range" data-at="${at}">勾選範圍</button></div>
-  <div class="acts"><button type="button" data-act="codes-all" data-at="${at}">全選</button><button type="button" data-act="codes-none" data-at="${at}">全部取消</button><small role="status"></small></div></div>` : ''}<div class="codes" data-at="${at}">${codes.map((c, i) => `<label><input type="checkbox" name="code" id="f-code-${n + i}" data-at="${at}" value="${esc(c)}" ${on?.includes(c) ? 'checked' : ''}>${esc(c)}</label>`).join('')}</div>`;
+  <div class="one"><input type="search" data-tool="find" autocomplete="off"><button type="button" data-act="codes-multi" data-at="${at}">多選</button></div>
+  <div class="range" data-multi><input data-tool="from" placeholder="從，例如 ${esc(cutCode(codes[0])[2] || codes[0])}" aria-label="從哪個編號" autocomplete="off"><span>到</span><input data-tool="to" placeholder="例如 ${esc(cutCode(codes.at(-1))[2] || codes.at(-1))}" aria-label="到哪個編號" autocomplete="off"><button type="button" data-act="codes-range" data-at="${at}">勾選範圍</button></div>
+  <div class="acts" data-multi><button type="button" data-act="codes-all" data-at="${at}">全選</button><button type="button" data-act="codes-none" data-at="${at}">全部取消</button></div><small role="status"></small></div>` : ''}<div class="codes" data-at="${at}">${codes.map((c, i) => `<label><input type="checkbox" name="code" id="f-code-${n + i}" data-at="${at}" value="${esc(c)}" ${on?.includes(c) ? 'checked' : ''}>${esc(c)}</label>`).join('')}</div>`;
 // 編號很多時，把已選的列在下方，不用捲動就能核對
 const codeView = (n, on) => n > MANY ? `<p class="demo" id="code-view">${viewText(on || [])}</p>` : '';
 const viewText = list => list.length ? `已選：${codesHtml(list)}` : '還沒選擇產品編號';
@@ -694,13 +694,34 @@ function codeTools(at) {
   const box = $('dlg-body').querySelector(`.code-tools[data-at="${at}"]`), labels = [...$('dlg-body').querySelectorAll(`.codes[data-at="${at}"] label`)];
   return { val: k => clean(box.querySelector(`[data-tool=${k}]`).value), say: t => { box.querySelector('[role=status]').textContent = t; }, all: box.querySelector('[data-act=codes-all]'), labels };
 }
+// 打開時一次只能選一個，按「多選」才出現範圍與全選；編號少、沒有搜尋列的表單照舊可以複選
+const single = () => !!$('dlg-body').querySelector('.code-tools [data-multi][hidden]');
+function codeMode(multi) {
+  for (const x of $('dlg-body').querySelectorAll('.code-tools [data-multi]')) x.hidden = !multi;
+  for (const x of $('dlg-body').querySelectorAll('[data-act=codes-multi]')) x.hidden = multi;
+  for (const x of $('dlg-body').querySelectorAll('[data-tool=find]')) {
+    const last = cutCode(x.closest('.code-tools').nextElementSibling.querySelector('input').value);
+    x.placeholder = multi ? '搜尋產品編號' : `輸入產品編號，例如 ${last[2] || last[0]}`;
+    x.setAttribute('aria-label', multi ? '搜尋產品編號' : '輸入一個產品編號');
+  }
+}
+const uncheckAll = () => { for (const x of $('dlg-body').querySelectorAll('[name=code]:checked')) x.checked = false; };
+// 打完整編號，或只打最後的數字（5 就是 005），剛好對到一個就選它
+function exactCode(labels, q) {
+  const value = x => x.querySelector('input').value, full = labels.filter(x => plain(value(x)) === plain(q));
+  const hit = full.length ? full : /^\d+$/.test(plain(q)) ? labels.filter(x => cutCode(value(x))[2] && +cutCode(value(x))[2] === +plain(q)) : [];
+  return hit.length === 1 ? hit : [];
+}
 function findCodes(at) {
   const { val, say, all, labels } = codeTools(at), q = val('find');
   for (const x of labels) x.hidden = !has(q, x.textContent);
   const n = labels.filter(x => !x.hidden).length;
   all.textContent = q ? '勾選搜尋結果' : '全選';
   all.disabled = !n;
-  say(!q ? '' : n ? `找到 ${n} 個` : '找不到符合的編號');
+  const hit = q && single() ? exactCode(labels, q) : [];
+  if (q && single()) { uncheckAll(); setCodes(hit, true); } // 欄位裡打的就是要選的那一個
+  if (hit.length) hit[0].hidden = false;
+  say(!q ? '' : hit.length ? `已選 ${hit[0].textContent}` : n ? `找到 ${n} 個${single() ? '，請打完整編號或從下方點選' : ''}` : '找不到符合的編號');
 }
 function setCodes(labels, on) {
   for (const x of labels) x.querySelector('input').checked = on;
@@ -950,6 +971,7 @@ function borrowForm(id, loanId) {
     ${!admin && old?.plan ? '<p class="demo">這筆申請已被接受。修改後要重新等管理員接受。</p>' : ''}
     ${field('start', '借出日期', start, `type="date" max="${isoDay()}" ${admin && !old ? '' : 'readonly'}`, 'half')}${field('due', '預計歸還日期', pre.due || isoDay(7), `type="date" max="${yearAfter(start)}"`, 'half')}
     ${buttons(old ? '儲存修改' : admin ? '確認借出' : '送出登記')}${people()}</form>`);
+  codeMode(old?.codes?.length > 1);
   formSubmit = d => {
     const now = shape(), loan = loanId && loanOf(loanId), takes = taken(p).filter(t => t.n), n = takes.reduce((m, t) => m + t.n, 0), acc = pickedAcc();
     if (!now || JSON.stringify(loan) !== snap) return wrong(`${STALE}。`);
@@ -1117,6 +1139,7 @@ function returnForm(loanId) {
     ${receiverField(back?.receiver)}
     ${placePick(esc(l.from), other, !spot(p, l.from), thumb(`${p.id}|${l.from}`, l.from))}
     <div><strong>歸還地點照片</strong> <small>選填，可多張</small><div class="photos" id="photos-0" style="margin-top:6px"></div></div>${buttons(admin ? '確認歸還' : '送出歸還登記')}${back ? `<button type="button" class="danger" data-act="unback" data-id="${l.id}">退回歸還登記</button>` : ''}${people()}${places()}</form>`);
+  codeMode((back ? back.codes : l.codes)?.length > 1); // 預設全部歸還，已經勾了好幾個就直接是多選
   drawPhotos(0);
   placeEvents([p]);
   formSubmit = d => {
@@ -1259,6 +1282,7 @@ const actions = {
   fresh: () => { nextBorrow = null; render(); },
   acc: () => { formAcc.push({ name: '', qty: 1, out: 0 }); drawAcc(); $('f-acc-name-' + (formAcc.length - 1)).focus(); },
   unacc: b => { dirty = true; formAcc.splice(+b.dataset.i, 1); drawAcc(); },
+  'codes-multi': b => { codeMode(true); findCodes(b.dataset.at); $('dlg-body').querySelector(`.code-tools[data-at="${b.dataset.at}"] [data-tool=from]`).focus(); },
   'codes-range': b => pickRange(b.dataset.at),
   'codes-all': b => setCodes(codeTools(b.dataset.at).labels.filter(x => !x.hidden), true),
   'codes-none': b => { setCodes(codeTools(b.dataset.at).labels, false); },
@@ -1383,7 +1407,7 @@ const actions = {
   unzoom: () => $('zoom').close(),
 };
 // 沒登入時只允許這些操作。這只是介面上的限制，正式版必須由後台檢查權限。
-const PUBLIC = ['codes-range', 'codes-all', 'codes-none', 'group', 'everything', 'borrow', 'modify', 'cancel', 'return', 'return-all', 'unback', 'mine', 'again', 'fresh', 'fake', 'unphoto', 'close', 'login', 'zoom', 'unzoom', 'prev', 'next'];
+const PUBLIC = ['codes-multi', 'codes-range', 'codes-all', 'codes-none', 'group', 'everything', 'borrow', 'modify', 'cancel', 'return', 'return-all', 'unback', 'mine', 'again', 'fresh', 'fake', 'unphoto', 'close', 'login', 'zoom', 'unzoom', 'prev', 'next'];
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]');
   if (b) {
@@ -1412,7 +1436,10 @@ document.addEventListener('change', e => {
     syncPicks();
     if (t.value === OTHER) $(t.id + '-new').focus();
   }
-  if (t.name === 'code' && t.type === 'checkbox') countCodes();
+  if (t.name === 'code' && t.type === 'checkbox') {
+    if (t.checked && single()) { uncheckAll(); t.checked = true; }
+    countCodes();
+  }
   if ('acc' in t.dataset) $('f-accq-' + t.dataset.acc).disabled = !t.checked;
   if (t.id === 'f-coded') { formCoded = t.checked; drawPlaces(); }
 });
@@ -1433,7 +1460,11 @@ document.addEventListener('keydown', e => {
   const k = e.target.dataset?.tool;
   if (!k || e.key !== 'Enter' || e.isComposing) return;
   e.preventDefault();
-  if (k !== 'find') pickRange(e.target.closest('.code-tools').dataset.at);
+  const { at } = e.target.closest('.code-tools').dataset;
+  if (k !== 'find') return pickRange(at);
+  if (single()) return;
+  const { val, say, labels } = codeTools(at), hit = val('find') ? exactCode(labels, val('find')) : [];
+  if (hit.length) { setCodes(hit, true); say(`已勾選 ${hit[0].textContent}`); }
 });
 $('zoom').addEventListener('keydown', e => {
   if (e.key === 'ArrowLeft') showPhoto(-1);
