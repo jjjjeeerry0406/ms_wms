@@ -173,6 +173,15 @@ const openLoans = id => db.loans.filter(l => l.partId === id && !l.ret);
 const sumQty = list => list.reduce((n, l) => n + l.qty, 0);
 const lent = id => sumQty(openLoans(id).filter(l => !l.pending));
 const held = id => sumQty(openLoans(id).filter(l => l.pending)); // 待交付：已保留，還沒借出
+// 借出中的零件最快什麼時候會回來；沒有借出時傳回空字串。逾期的不知道何時會還，有其他人借的就看其他人的日期
+function soonest(id) {
+  const out = openLoans(id).filter(l => !l.pending && l.qty);
+  if (!out.length) return '';
+  if (out.some(l => l.back)) return '已登記歸還，待確認';
+  const due = out.filter(l => !isLate(l)).map(l => l.due).sort()[0];
+  return !due ? (admin ? '逾期未還，' : '') + '時間未定' : due === isoDay() ? '今天' : day(due);
+}
+const soonLine = id => soonest(id) && `<small class="soon">最快歸還：${soonest(id)}</small>`;
 const free = p => p.places.reduce((n, x) => n + x.qty, 0); // 各位置的在庫合計
 const total = p => free(p) + lent(p.id) + held(p.id);
 const spot = (p, name) => p.places.find(x => x.place === name);
@@ -295,7 +304,7 @@ function renderFind() {
   // 卡片顯示還有庫存的位置，才不會走到已經空的架子
   $('cards').innerHTML = list.map(p => [p, free(p) ? p.places.filter(x => x.qty) : p.places]).map(([p, at]) => `<button class="card" data-act="${admin ? 'detail' : 'borrow'}" data-id="${p.id}" ${admin || free(p) ? '' : 'disabled'}>
     <img src="${esc(src(at[0].photos[0] || { kind: 'box', label: '無照片' }))}" alt="所在位置照片">
-    <div><strong>${esc(p.name)}</strong><span>${esc(at[0].place)}${at.length > 1 ? ` 等 ${at.length} 處` : ''}</span><small>${esc(owner(p))}</small>${accText(p.acc) ? '<small class="tag">有配件可選</small>' : ''}
+    <div><strong>${esc(p.name)}</strong><span>${esc(at[0].place)}${at.length > 1 ? ` 等 ${at.length} 處` : ''}</span><small>${esc(owner(p))}</small>${soonLine(p.id)}${accText(p.acc) ? '<small class="tag">有配件可選</small>' : ''}
     <span class="qty"><span>可借 <b>${free(p)}</b>${admin ? '／' + total(p) : ''}</span>${badge(admin ? partStatus(p) : free(p) ? ['in', '可登記'] : ['done', '已全數借出'])}</span></div></button>`).join('') || (live().length ? '' : noParts()) ||
     `<div class="empty"><p>${picked.length ? '這個分類裡' : ''}找不到符合的零件</p>${picked.length ? `<button data-act="everything">${q ? '改搜尋全部零件' : '顯示全部零件'}</button>` : ''}</div>`;
 }
@@ -361,7 +370,7 @@ function renderManage() {
   const who = (name, unit) => esc(name) + (unit ? `<small>${esc(unit)}</small>` : '');
   const row = ([p, l]) => {
     const cells = [
-      `<button class="link" data-act="detail" data-id="${p.id}">${esc(p.name)}</button>${p.gone ? '<small>（零件已刪除）</small>' : ''}<small>${esc(owner(p))}</small>${accText(l ? l.acc : p.acc) ? `<small>配件：${esc(accText(l ? l.acc : p.acc))}</small>` : ''}`,
+      `<button class="link" data-act="detail" data-id="${p.id}">${esc(p.name)}</button>${p.gone ? '<small>（零件已刪除）</small>' : ''}<small>${esc(owner(p))}</small>${l ? '' : soonLine(p.id)}${accText(l ? l.acc : p.acc) ? `<small>配件：${esc(accText(l ? l.acc : p.acc))}</small>` : ''}`,
       `${l ? l.qty : free(p)}${p.gone ? '' : `<small>總數 ${total(p)}</small>`}${l?.back ? `<small>登記歸還 ${esc(backText(l.back))}</small>` : ''}`,
       (l ? l.codes.length : p.coded) ? esc(shortCodes(l ? l.codes : codesOf(p))) : none,
       l ? placeCell(`${p.id}|${l.from}`, l.from) : `<div class="places">${p.places.map(x => placeCell(`${p.id}|${x.place}`, x.place, `<small>${x.qty} 個</small>`)).join('')}</div>`,
@@ -599,7 +608,7 @@ function detail(id) {
   backTo = formSubmit = null;
   const now = openLoans(id).filter(l => !l.pending), waits = openLoans(id).filter(l => l.pending), old = db.loans.filter(l => l.partId === id && l.ret).reverse();
   panel(`${top_(esc(p.name))}${p.gone ? '<p class="demo">這個零件已刪除，只保留借還紀錄。</p>' : ''}
-    <dl>${p.gone ? '' : `<dt>可借數量</dt><dd><strong>${free(p)}</strong>／總數 ${total(p)}</dd>`}
+    <dl>${p.gone ? '' : `<dt>可借數量</dt><dd><strong>${free(p)}</strong>／總數 ${total(p)}</dd>${soonest(id) ? `<dt>最快歸還</dt><dd>${soonest(id)}</dd>` : ''}`}
     ${p.project ? `<dt>專案編號</dt><dd>${esc(projectText(p.project))}</dd>` : ''}${p.dept ? `<dt>歸屬部門</dt><dd>${esc(p.dept)}</dd>` : ''}<dt>零件編號</dt><dd>${p.id}</dd>${p.acc.length && !p.gone ? `<dt>配件</dt><dd>${p.acc.map(a => `${esc(a.name)}：在庫 ${a.qty} 個${accOut(id, a.name) ? `，借出或待交付 ${accOut(id, a.name)} 個` : ''}`).join('<br>')}</dd>` : ''}</dl>
     ${p.gone ? '' : `<div class="acts"><button class="main" data-act="borrow" data-id="${id}" ${free(p) ? '' : 'disabled'}>${free(p) ? '借出' : '已全數借出'}</button>
     <button data-act="edit" data-id="${id}">編輯資料</button><button class="danger" data-act="delete" data-id="${id}">刪除</button></div>

@@ -91,7 +91,7 @@ label input{width:100%;font-weight:400}
 .groups button span:nth-last-child(2){grid-row:1/span 2}
 .user{display:flex;gap:10px;align-items:center}
 #guide,.lead{margin:-8px 0 20px;color:var(--mute)}
-.card:disabled{opacity:.6}
+.card:disabled{opacity:1}.card:disabled img{opacity:.45}.soon{color:var(--blue)}
 .pic{position:relative}.pic i{position:absolute;right:0;bottom:0;background:var(--ink);color:#fff;font:600 13px/1.4 sans-serif;padding:0 5px}
 .nopic{flex:none;width:72px;height:54px;display:grid;place-items:center;background:var(--soft);border-radius:4px;font-size:13px;color:var(--mute)}
 .places{display:grid;gap:8px}
