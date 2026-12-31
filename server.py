@@ -43,6 +43,8 @@ MAX_JSON = 32 * 1024 * 1024
 MAX_PHOTO = 4 * 1024 * 1024
 MAX_LOOSE_PHOTOS = 300  # 沒登入的人上傳後還沒用到的照片，最多留幾張
 KEEP_BACKUPS = 14
+WAIT_SECONDS = 25  # 網頁等待更新時，最久多久回覆一次
+MAX_WAITING = 300
 NAME = 'moonshine.wms'  # 用「設定網址.bat」或公司的 DNS 登記後，可以用這個名稱打開
 PORTS = (80, 8000)  # 80 是網址不用加數字的連接埠；被占用時還有 8000
 
@@ -280,6 +282,8 @@ class Store:
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self.changed = threading.Condition(self.lock)  # 有人存檔時，叫醒正在等更新的網頁
+        self.waiting = 0
         self.con = sqlite3.connect(str(self.folder / 'warehouse.db'), check_same_thread=False, timeout=15, isolation_level=None)
         self.con.execute('pragma journal_mode=wal')
         self.con.execute('pragma synchronous=full')
@@ -325,11 +329,22 @@ class Store:
             self.con.execute("insert or replace into meta values('version', ?)", (str(ver),))
             self.con.execute('commit')
             self.version = ver
+            self.changed.notify_all()
         except BaseException:
             if self.con.in_transaction:
                 self.con.execute('rollback')
             self.load()
             raise
+
+    def wait(self, version, token, me):
+        """等到資料和 version 不同、登入身分改變，或時間到。"""
+        with self.changed:
+            if self.waiting < MAX_WAITING:
+                self.waiting += 1
+                try:
+                    self.changed.wait_for(lambda: self.version != version or self.who_is(token) != me, WAIT_SECONDS)
+                finally:
+                    self.waiting -= 1
 
     # ----- 讀取 -----
     def state(self, me, who):
@@ -560,6 +575,7 @@ class Store:
     def logout(self, token):
         with self.lock:
             self.con.execute('delete from sessions where token=?', (hashlib.sha256(token.encode()).hexdigest(),))
+            self.changed.notify_all()  # 同一個瀏覽器的其他分頁一起登出
 
     def set_password(self, account, password):
         with self.lock:
@@ -702,6 +718,9 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == '/api/state':
             q = parse_qs(url.query)
             me = self.store.who_is(self.token())
+            if 'wait' in q and q.get('v') == [str(self.store.version)] and q.get('me', ['']) == [me]:
+                self.store.wait(int(q['v'][0]), self.token(), me)
+                me = self.store.who_is(self.token())  # 等待期間可能已登出或帳號被刪除
             with self.store.lock:
                 if q.get('v') == [str(self.store.version)] and q.get('me', ['']) == [me]:
                     return self.reply(200, {'same': True})
