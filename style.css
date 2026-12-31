@@ -189,3 +189,8 @@ main:focus{outline:none}
 .typed:empty{display:none}#code-view{margin-top:10px;overflow-wrap:anywhere}
 @media(max-width:420px){.range{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr)}.range button{grid-column:1/-1}}
 .one{display:flex;gap:8px}.one input{flex:1}.one button{flex:none}.code-tools small:empty{display:none}
+
+/* 後台連線與資料搬移 */
+#offline{position:sticky;bottom:0;margin:0;padding:10px 24px;text-align:center;background:var(--red);color:#fff;font-weight:700}
+.busy{cursor:progress}.busy button{pointer-events:none}.busy button.main{opacity:.6}
+.data-box{margin-top:32px;padding-top:20px;border-top:1px solid var(--line);display:grid;gap:12px;max-width:720px}.data-box h2,.data-box p{margin:0}

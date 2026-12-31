@@ -1,4 +1,4 @@
-// 範例資料。之後接後台時，以 API 回傳的資料取代這個檔案。
+// 示範版（直接打開 index.html）使用的範例資料；從後台打開時，資料由後台提供，只用到這裡的日期與示意照片函式。
 const isoDay = (offset = 0) => {
   const d = new Date();
   d.setDate(d.getDate() + offset);
@@ -24,7 +24,7 @@ const SAMPLE_ACC = {
 const sampleAcc = name => (SAMPLE_ACC[name] || []).map(([name, qty]) => ({ name, qty }));
 const PEOPLE = ['陳怡君', '林志偉', '黃雅婷', '張家豪', '吳佩珊', '李冠廷', '王淑芬', '許哲瑋'];
 
-// 原型用的測試帳號。正式版的帳號密碼必須由後台驗證，不能寫在網頁裡。
+// 示範版的測試帳號。後台的帳號密碼由 server.py 驗證，和這裡無關。
 const DEMO_ADMIN = { account: 'admin', name: '預設管理員', password: '1234' };
 
 const SAMPLE_DEPTS = ['機構部', '電控部', '測試部', '生產部'];

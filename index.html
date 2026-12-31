@@ -104,9 +104,16 @@
   </div>
   <p class="lead">這裡的帳號都能登入，並使用全部的管理功能。</p>
   <div id="admin-rows" class="list"></div>
+  <section class="data-box">
+    <h2>資料匯出與匯入</h2>
+    <p id="data-note">把這個瀏覽器裡的零件、借還紀錄和照片存成一個檔案，之後可以匯入後台。不含管理員帳號，請在後台重新新增。</p>
+    <div class="acts"><button data-act="export">匯出資料</button><button data-act="import" id="import-btn" hidden>匯入資料</button></div>
+    <input type="file" id="import-file" accept=".json,application/json" hidden>
+  </section>
 </main>
 
-<footer>介面原型：零件、人名與照片皆為範例，操作內容只存在這台電腦的瀏覽器。</footer>
+<p id="offline" role="alert" hidden>連不上後台，畫面可能不是最新的。正在重新連線…</p>
+<footer id="foot">介面原型：零件、人名與照片皆為範例，操作內容只存在這台電腦的瀏覽器。</footer>
 
 <dialog id="dlg" aria-labelledby="dlg-title"><div id="dlg-body"></div></dialog>
 <dialog id="zoom" aria-label="照片"><img alt=""><p></p><div class="acts"><button data-act="prev">上一張</button><button data-act="next">下一張</button><button data-act="unzoom">關閉</button></div></dialog>
