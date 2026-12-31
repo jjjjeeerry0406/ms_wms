@@ -43,6 +43,8 @@ MAX_JSON = 32 * 1024 * 1024
 MAX_PHOTO = 4 * 1024 * 1024
 MAX_LOOSE_PHOTOS = 300  # 沒登入的人上傳後還沒用到的照片，最多留幾張
 KEEP_BACKUPS = 14
+NAME = 'moonshine.wms'  # 用「設定網址.bat」或公司的 DNS 登記後，可以用這個名稱打開
+PORTS = (80, 8000)  # 80 是網址不用加數字的連接埠；被占用時還有 8000
 
 
 class Problem(Exception):
@@ -802,7 +804,7 @@ def main():
         if hasattr(s, 'reconfigure'):
             s.reconfigure(encoding='utf-8', errors='replace')
     a = argparse.ArgumentParser(description='夢想倉庫後台')
-    a.add_argument('--port', type=int, default=8000, help='連接埠，預設 8000')
+    a.add_argument('--port', type=int, help='只使用這個連接埠；預設同時使用 80 和 8000')
     a.add_argument('--host', default='0.0.0.0', help='預設讓同一個網路的電腦與手機都能連；只給這台電腦用請填 127.0.0.1')
     a.add_argument('--data', default=str(ROOT / 'data'), help='資料存放的資料夾')
     a.add_argument('--reset-password', metavar='帳號', help='重設這個管理員的密碼後結束')
@@ -817,10 +819,14 @@ def main():
             sys.exit(f'找不到帳號 {account}。目前的帳號：{"、".join(known)}')
     first = not account and not store.live()['admins']
     if not account:
-        try:
-            server = Server((o.host, o.port), Handler)
-        except OSError as e:
-            sys.exit(f'無法使用連接埠 {o.port}，後台可能已經在執行。也可以換一個：python server.py --port 8080\n（{e}）')
+        servers, error = [], None
+        for port in [o.port] if o.port else PORTS:
+            try:
+                servers.append(Server((o.host, port), Handler))
+            except OSError as e:
+                error = e
+        if not servers:
+            sys.exit(f'無法使用連接埠 {o.port or "80 和 8000"}，後台可能已經在執行。也可以換一個：python server.py --port 8080\n（{error}）')
     if account or first:
         password = secrets.token_urlsafe(9)
         store.set_password(account or 'admin', password)
@@ -829,12 +835,17 @@ def main():
         return print('如果後台正在執行，不用重新啟動。' if known else '')
     Handler.store = store
     threading.Thread(target=store.upkeep, daemon=True).start()
-    print(f'\n夢想倉庫已啟動，請不要關閉這個視窗。\n這台電腦：http://localhost:{o.port}', flush=True)
+    port = servers[0].server_address[1]
+    tail = '' if port == 80 else f':{port}'
+    print(f'\n夢想倉庫已啟動，請不要關閉這個視窗。\n這台電腦：http://localhost{tail}', flush=True)
     if o.host == '0.0.0.0' and lan_address():
-        print(f'同一個網路的電腦或手機：http://{lan_address()}:{o.port}', flush=True)
+        print(f'同一個網路的電腦或手機：http://{lan_address()}{tail}', flush=True)
+    print(f'登記過名稱的電腦：http://{NAME}{tail}', flush=True)
     print('要停止請按 Ctrl+C', flush=True)
     try:
-        server.serve_forever()
+        for s in servers[1:]:
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        servers[0].serve_forever()
     except KeyboardInterrupt:
         print('已停止')
 

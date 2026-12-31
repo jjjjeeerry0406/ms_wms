@@ -12,13 +12,22 @@
 1. 下載這個專案（Code → Download ZIP，或用 `git clone`）。
 2. Windows 點兩下 `啟動後台.bat`；其他系統執行 `python3 server.py`。
 3. **第一次啟動時，視窗會顯示管理員帳號 `admin` 和一組隨機密碼**，請記下來。登入後可以在「管理員」頁改密碼。
-4. 用瀏覽器打開視窗上顯示的網址：這台電腦是 `http://localhost:8000`，其他電腦和手機用另一個網址。Windows 防火牆詢問時，請允許「私人網路」。
+4. 用瀏覽器打開視窗上顯示的網址：這台電腦是 `http://localhost`，其他電腦和手機用另一個網址。Windows 防火牆詢問時，請允許「私人網路」。
 
 視窗要一直開著，關掉後台就會停止；資料不會消失，再啟動就能繼續用。
 
 - 忘記密碼：`python server.py --reset-password admin`
-- 換連接埠：`python server.py --port 8080`
+- 換連接埠：`python server.py --port 8080`（預設同時使用 80 和 8000，所以 `http://localhost:8000` 也能打開）
 - 只給這台電腦使用：`python server.py --host 127.0.0.1`
+
+### 使用 http://moonshine.wms
+
+`moonshine.wms` 不是網際網路上的網域，要先登記才打得開，選一種方式：
+
+- **每台電腦各自設定**：點兩下 `設定網址.bat`（和 `set-address.ps1` 放在同一個資料夾）。後台那台電腦直接按 Enter，其他電腦輸入後台電腦的 IP，再允許 Windows 的權限詢問。
+- **一次設定全部，手機也能用**：請網管在公司的路由器或 DNS，把 `moonshine.wms` 指到後台電腦的 IP。
+
+後台電腦的 IP 請設成固定，不然 IP 改變後就要重新設定。第一次輸入時要打完整的 `http://moonshine.wms`，只打 `moonshine.wms` 瀏覽器可能會當成搜尋。
 
 ### 把示範版的資料搬到後台
 
@@ -84,6 +93,7 @@
 | --- | --- |
 | `server.py` | 後台：資料儲存、登入、權限與庫存檢查 |
 | `啟動後台.bat` | 在 Windows 啟動後台 |
+| `設定網址.bat`、`set-address.ps1` | 讓 Windows 電腦可以用 `http://moonshine.wms` 打開 |
 | `index.html` | 頁面結構 |
 | `app.js` | 所有操作邏輯與畫面 |
 | `data.js` | 示範版的範例資料與示意照片；含資料格式說明 |
