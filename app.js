@@ -707,7 +707,7 @@ function adminForm(account) {
   backTo = null;
   panel(`${top_(old ? '編輯管理員' : '新增管理員')}<form>${field('name', '姓名', old?.name)}
     ${old ? `<dl><dt>帳號</dt><dd>${esc(old.account)}</dd></dl>` : field('account', '帳號 <small>英文、數字或 . _ -，建立後不能修改</small>')}
-    ${secret('password', old ? '新密碼 <small>不改就留空</small>' : '密碼 <small>至少 ${PASS_MIN} 個字</small>')}${secret('again', '再輸入一次密碼')}
+    ${secret('password', old ? '新密碼 <small>不改就留空</small>' : `密碼 <small>至少 ${PASS_MIN} 個字</small>`)}${secret('again', '再輸入一次密碼')}
     ${online ? '' : '<p class="demo">目前是測試版，密碼沒有加密，請不要使用真正的密碼。</p>'}${buttons(old ? '儲存' : '新增管理員')}</form>`);
   formSubmit = d => {
     if (!old && !/^[\w.-]+$/.test(d.account)) return wrong('帳號只能使用英文、數字或 . _ -。', 'f-account');
